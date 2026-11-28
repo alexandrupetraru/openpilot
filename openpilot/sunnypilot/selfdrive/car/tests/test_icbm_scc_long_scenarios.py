@@ -33,7 +33,8 @@ MODEL_EVERY = int(DT_MDL / DT_CTRL)
 
 
 class Loop:
-  def __init__(self, v_kph, ceiling_kph, curvature=lambda s: 0., plan_v=None, lead=None, coarse=False, noise=None):
+  def __init__(self, v_kph, ceiling_kph, curvature=lambda s: 0., plan_v=None, lead=None, coarse=False, noise=None,
+               personality=1, big=False):
     self.CP = car.CarParams(brand="volkswagen", pcmCruise=True, flags=int(VolkswagenFlags.MQB_EVO_GEN2))
     self.icbm = IntelligentCruiseButtonManagement(self.CP, custom.CarParamsSP(pcmCruiseSpeed=False), params=_Params(True))
     self.car = StockAccPlant(v_kph, ceiling_kph, lead=lead)
@@ -44,13 +45,15 @@ class Loop:
     self.lead = lead
     self.coarse = coarse
     self.noise = noise
+    self.personality = personality
+    self.big = big
     self.frame = 0
     self.lp = _lp_sp()
     self.peak_lat = 0.
     self.alert_at = None
     self.trace = []
     for _ in range(TRUST_FRAMES + 1):
-      self.scc.update(LongInputs(model_ok=True, **road_plan(self.car.v, 0.)))
+      self.scc.update(LongInputs(model_ok=True, big=big, **road_plan(self.car.v, 0.)))
 
   def plan(self):
     v_at = (lambda t: self.plan_v(self.car, t)) if self.plan_v else None
@@ -69,7 +72,7 @@ class Loop:
     if self.frame % MODEL_EVERY == 0:
       self.scc.update(LongInputs(long_enabled=True, long_override=override, v_ego=self.car.v, cluster=self.car.set_kph * CV.KPH_TO_MS,
                                  ceiling=self.ceiling * CV.KPH_TO_MS, model_ok=True, coarse_steps=self.coarse,
-                                 **self.plan(), **self.lead_now()))
+                                 personality=self.personality, big=self.big, **self.plan(), **self.lead_now()))
       lp = _lp_sp()
       long = lp.smartCruiseControl.longControl
       long.available = True
@@ -77,6 +80,7 @@ class Loop:
       long.vTarget = float(self.scc.output_v_target) if self.scc.active else UNSET
       long.eventId = self.scc.event_id
       long.coarseSteps = self.coarse
+      long.profile = self.personality if self.personality in (0, 1, 2) else 1
       self.lp = lp
       if self.scc.slow_down and self.alert_at is None:
         self.alert_at = self.car.s
@@ -190,3 +194,21 @@ class TestSccLongClosedLoop(OpenpilotTestCase):
       times[coarse] = (reached, loop.car.presses, loop.car.coarse_presses)
     assert times[True][2] > 0 and times[False][2] == 0
     assert times[True][1] < times[False][1]
+
+  def test_every_profile_and_model_closed_loop(self):
+    from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import long_controller as lc
+    for big in (False, True):
+      lows = []
+      for personality in (2, 1, 0):  # relaxed, standard, aggressive
+        prof = lc.profile_for(personality)
+        loop = Loop(60, 60, bend(300., 70., 44.), personality=personality, big=big).drive(until_s=370.)
+        assert loop.peak_lat < prof.a_lat_v[0] + 0.7, (big, personality, loop.peak_lat)
+        lows.append(min(st for _, _, st in loop.trace))
+        loop.drive(30.)
+        assert loop.car.set_kph == 60, (big, personality)
+        rng = random.Random(9)
+        quiet = Loop(90, 90, noise=lambda t, rng=rng: rng.uniform(-1., 1.) * min(1., t / 10.) * 1.1,
+                     personality=personality, big=big).drive(300.)
+        assert quiet.car.presses == 0, (big, personality, quiet.car.presses)
+      assert lows[0] < lows[1] < lows[2], (big, lows)
+

@@ -245,3 +245,111 @@ class TestSccLong(OpenpilotTestCase):
     d = Drive(40)
     d.run(1, lane_change_state=LaneChangeState.laneChangeStarting)
     assert d.c.suppressed
+
+
+PERSONALITIES = (log.LongitudinalPersonality.relaxed, log.LongitudinalPersonality.standard, log.LongitudinalPersonality.aggressive)
+MODELS = (False, True)  # the built-in model, Jetlink's big model
+
+
+class TestSccLongProfiles(OpenpilotTestCase):
+  """Driving Personality picks how SCC-L slows and picks up; the guards against phantoms are the same in each."""
+
+  def test_profiles_table(self):
+    rel, std, agg = (lc.profile_for(p) for p in PERSONALITIES)
+    assert std is lc.STANDARD and std.a_lat_v == tuple(lc.A_LAT_V) and std.a_start == lc.A_START
+    assert rel.a_lat_v[0] < std.a_lat_v[0] < agg.a_lat_v[0] and rel.a_lat_v[1] < std.a_lat_v[1] < agg.a_lat_v[1]
+    assert rel.a_start < std.a_start < agg.a_start
+    assert rel.restore_delay_s > std.restore_delay_s > agg.restore_delay_s
+    assert rel.lead_margin_kph < std.lead_margin_kph < agg.lead_margin_kph
+    assert all(p.stop_target_kph >= 20 for p in (rel, std, agg))
+    assert agg.a_lat_v[0] <= 3.0 and agg.a_lat_v[1] <= 2.2  # even Aggressive corners like a calm driver
+    for bad in (3, -1, 255, None):
+      assert lc.profile_for(bad) is std
+
+  def test_relaxed_slows_earlier_and_lower_aggressive_later_and_less(self):
+    for big in MODELS:
+      lows, starts = [], []
+      for p in PERSONALITIES:
+        d = Drive(50, big=big, personality=p)
+        start = None
+        for _ in range(frames(20.)):
+          d.run(1, curvature=bend(150., 80., 44.))
+          if start is None and d.c.active:
+            start = d.s
+        lows.append(d.lowest_kph)
+        starts.append(start)
+      assert lows[0] < lows[1] < lows[2], (big, lows)
+      assert starts[0] <= starts[1] <= starts[2], (big, starts)
+      for low, p in zip(lows, PERSONALITIES, strict=True):
+        v = math.sqrt(lc.a_lat_limit(10., lc.profile_for(p)) * 44.)
+        assert abs(low - math.floor(v / KPH)) <= 1, (big, p, low)
+
+  def test_phantom_guards_in_every_profile_and_model(self):
+    v = 60 * KPH
+    cases = {
+      "drift": lambda d: (lambda t: v - 0.3 * t),
+      "bias": lambda d: (lambda t: v + 2.),
+      "stays_ahead": lambda d: slowing(v, 2., 40 * KPH, 1.2),
+    }
+    for big in MODELS:
+      for p in PERSONALITIES:
+        for name, make in cases.items():
+          d = Drive(60, big=big, personality=p)
+          d.run(frames(20.), v_at=make(d))
+          assert d.lowest_kph is None, (big, p, name)
+        d = Drive(60, big=big, personality=p)
+        for i in range(frames(5.)):
+          d.run(1, v_at=slowing(v, 1. if i % 2 else 3., 40 * KPH, 1.2))  # jumping
+        assert d.lowest_kph is None, (big, p, "jumping")
+        d = Drive(60, big=big, personality=p)
+        d.run(frames(0.3), v_at=slowing(v, 1., 40 * KPH, 1.2))  # brief
+        d.run(frames(5.))
+        assert d.lowest_kph is None, (big, p, "brief")
+
+  def test_a_real_slowdown_in_every_profile_and_model(self):
+    v = 60 * KPH
+    for big in MODELS:
+      for p in PERSONALITIES:
+        d = Drive(60, big=big, personality=p)
+        for _ in range(frames(1.5)):
+          d.run(1, v_at=slowing(v, max(0., 1. - d.s / v), 40 * KPH, 1.2))
+        assert d.lowest_kph is not None and d.c.reason == LongReason.model, (big, p)
+
+  def test_lead_margin_per_profile(self):
+    v = 60 * KPH
+    for big in MODELS:
+      for p in PERSONALITIES:
+        d = Drive(60, ceiling_kph=70, big=big, personality=p)
+        d.run(frames(3.), v_at=slowing(v, 0.5, 40 * KPH, 1.5), drive=False, lead=True, lead_d=30., lead_v=40 * KPH)
+        margin = lc.profile_for(p).lead_margin_kph
+        assert d.lowest_kph is None or d.lowest_kph >= 40 + margin - 1, (big, p, d.lowest_kph)
+
+  def test_stop_target_per_profile(self):
+    v = 50 * KPH
+    for big in MODELS:
+      for p in PERSONALITIES:
+        d = Drive(50, big=big, personality=p)
+        for _ in range(frames(3.)):
+          d.run(1, v_at=slowing(v, max(0., 4. - d.s / v), 0., 2.))
+        assert d.c.stop_ahead
+        assert abs(d.lowest_kph - lc.profile_for(p).stop_target_kph) <= 1, (big, p, d.lowest_kph)
+
+  def test_a_stop_at_speed_never_lowers_in_any_profile_or_model(self):
+    # owner choice: over 70 km/h a planned stop only chimes; the model term must not lower for it either
+    for big in MODELS:
+      for p in PERSONALITIES:
+        v = 85 * KPH
+        d = Drive(85, big=big, personality=p)
+        chimed = False
+        for _ in range(frames(4.)):
+          d.run(1, v_at=slowing(v, max(0., 2. - d.s / v), 0., 3.5))
+          chimed |= d.c.stop_ahead
+        assert chimed and d.lowest_kph is None, (big, p, d.lowest_kph)
+
+  def test_relaxed_holds_longer_after_a_bend(self):
+    held = {}
+    for p in PERSONALITIES:
+      d = Drive(40, ceiling_kph=50, personality=p)
+      d.run(frames(30.), curvature=bend(100., 60., 30.))
+      held[p] = sum(o is not None for o in d.outputs)
+    assert held[PERSONALITIES[0]] >= held[PERSONALITIES[1]] >= held[PERSONALITIES[2]], held

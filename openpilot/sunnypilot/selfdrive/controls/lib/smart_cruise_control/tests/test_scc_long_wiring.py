@@ -24,7 +24,8 @@ VisionState = custom.LongitudinalPlanSP.SmartCruiseControl.VisionState
 
 class SM:
   def __init__(self):
-    self.msgs = {s: messaging.new_message(s) for s in ('modelV2', 'carState', 'radarState', 'controlsState')}
+    self.msgs = {s: messaging.new_message(s) for s in ('modelV2', 'carState', 'radarState', 'controlsState', 'selfdriveState')}
+    self.msgs['selfdriveState'].selfdriveState.personality = 'standard'
     self.alive = dict.fromkeys(self.msgs, True)
     self.valid = dict.fromkeys(self.msgs, True)
 
@@ -138,3 +139,17 @@ class TestSccLongWiring(OpenpilotTestCase):
     long = msg.smartCruiseControl.longControl
     assert long.available and long.enabled and long.trusted
     assert msg.smartCruiseControl.vision.state == VisionState.disabled
+    assert long.profile == 1  # standard
+
+  def test_driving_personality_reaches_scc_long(self):
+    from openpilot.cereal import log
+    self.params.put_bool("SmartCruiseControlLong", True)
+    for name, raw in (('aggressive', 0), ('standard', 1), ('relaxed', 2)):
+      scc = SmartCruiseControl(camera_gate=True, long_available=True)
+      sm = SM()
+      sm.set(15., 0., lambda s: 0.)
+      sm.msgs['selfdriveState'].selfdriveState.personality = name
+      scc.update(sm, False, False, 15., 0., 20.)
+      scc.update(sm, True, False, 15., 0., 20.)
+      assert scc.long.profile_raw == raw and scc.long.profile.name == name
+      assert int(log.LongitudinalPersonality.schema.enumerants[name]) == raw

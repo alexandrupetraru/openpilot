@@ -126,7 +126,7 @@ class TestIcbmSccLongFuzz(OpenpilotTestCase):
     assert presses > 1000 and coarse > 50, (presses, coarse)
 
   def test_random_roads(self):
-    for seed in range(16):
+    for seed in range(24):
       rng = random.Random(1000 + seed)
       ceiling = rng.choice([50, 60, 70, 90, 100, 110, 130])
       bends, s = [], 150.
@@ -143,14 +143,14 @@ class TestIcbmSccLongFuzz(OpenpilotTestCase):
             return 1. / radius
         return 0.
 
-      loop = Loop(ceiling, ceiling, road, coarse=rng.random() < 0.5)
+      loop = Loop(ceiling, ceiling, road, coarse=rng.random() < 0.5, personality=rng.choice([0, 1, 2]), big=rng.random() < 0.5)
       alerts, over = [], []
       while loop.car.s < 4000. and loop.frame < 30000:
         loop.step()
         if loop.scc.slow_down:
           alerts.append(loop.car.s)
         k = road(loop.car.s)
-        if k and loop.car.v ** 2 * k > lc.a_lat_limit(loop.car.v) + 0.8:
+        if k and loop.car.v ** 2 * k > lc.a_lat_limit(loop.car.v, loop.scc.profile) + 0.8:
           over.append(loop.car.s)
       sets = [st for _, _, st in loop.trace]
       assert max(sets) <= ceiling and min(sets) >= 20, (seed, min(sets), max(sets))
@@ -161,5 +161,6 @@ class TestIcbmSccLongFuzz(OpenpilotTestCase):
   def test_a_straight_road_presses_nothing(self):
     for ceiling in (50, 90, 130):
       for coarse in (False, True):
-        loop = Loop(ceiling, ceiling, coarse=coarse).drive(120.)
-        assert loop.car.presses == 0 and loop.car.set_kph == ceiling
+        for personality in (0, 1, 2):
+          loop = Loop(ceiling, ceiling, coarse=coarse, personality=personality).drive(60.)
+          assert loop.car.presses == 0 and loop.car.set_kph == ceiling

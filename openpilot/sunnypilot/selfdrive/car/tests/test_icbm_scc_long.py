@@ -28,7 +28,7 @@ ButtonType = car.CarState.ButtonEvent.Type
 SendButtonState = custom.IntelligentCruiseButtonManagement.SendButtonState
 
 
-def lp_long(long_kph=None, available=True, event_id=1, coarse=False, **kw):
+def lp_long(long_kph=None, available=True, event_id=1, coarse=False, profile=1, **kw):
   lp = _lp_sp(**kw)
   long = lp.smartCruiseControl.longControl
   long.available = available
@@ -36,6 +36,7 @@ def lp_long(long_kph=None, available=True, event_id=1, coarse=False, **kw):
   long.vTarget = UNSET if long_kph is None else long_kph * CV.KPH_TO_MS
   long.eventId = event_id
   long.coarseSteps = coarse
+  long.profile = profile
   return lp
 
 
@@ -129,6 +130,25 @@ class TestIcbmSccLong(OpenpilotTestCase):
     assert self.run_icbm(lp, cluster_kph=50, n=FIRST_PRESS_FRAMES + 200) == SendButtonState.increase
     assert self.run_icbm(lp, cluster_kph=50, plan_fresh=False) == SendButtonState.none
     assert self.run_icbm(lp, cluster_kph=50, n=100, plan_fresh=False) == SendButtonState.none
+
+  def test_restore_delay_follows_the_driving_personality(self):
+    from openpilot.common.realtime import DT_CTRL
+    from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.controller import RESTORE_DELAY_FRAMES
+    from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.long_controller import profile_for
+    first_up = {}
+    for profile in (0, 1, 2):
+      icbm = IntelligentCruiseButtonManagement(self.CP, custom.CarParamsSP(pcmCruiseSpeed=False), params=_Params(True))
+      for f in range(1000):
+        icbm.run(_cs(70, cluster_kph=50), _cc(), lp_long(None, profile=profile), True)
+        if icbm.cruise_button == SendButtonState.increase:
+          first_up[profile] = f
+          break
+      assert icbm.restore_delay_frames == int(profile_for(profile).restore_delay_s / DT_CTRL)
+    assert first_up[0] < first_up[1] < first_up[2], first_up  # aggressive picks up first, relaxed last
+    # without SCC-L ICBM's own delay, whatever the personality
+    icbm = IntelligentCruiseButtonManagement(self.CP, custom.CarParamsSP(pcmCruiseSpeed=False), params=_Params(True))
+    icbm.run(_cs(70, cluster_kph=50), _cc(), lp_long(None, available=False, profile=0), True)
+    assert icbm.restore_delay_frames == RESTORE_DELAY_FRAMES
 
   def test_no_raise_on_a_stale_plan(self):
     lp = lp_long(None)

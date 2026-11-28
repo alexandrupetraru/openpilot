@@ -144,6 +144,7 @@ class LongitudinalPlannerSP:
       sccLong.eventId = long.event_id
       sccLong.stopAhead = long.stop_ahead
       sccLong.coarseSteps = long.coarse_steps
+      sccLong.profile = int(long.profile_raw)
 
     # Speed Limit
     speedLimit = longitudinalPlanSP.speedLimit

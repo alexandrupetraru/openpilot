@@ -32,6 +32,12 @@ minute. So:
   and then only as far as the next dip in the horizon. ICBM's 1.5 s restore delay applies after that.
 * The driver wins: on the accelerator the current event is dropped until its point has passed.
 
+Driving Personality (Settings -> Toggles; on a stock-ACC car it has nothing else to tune) picks a profile (PROFILES):
+how early and how far SCC-L slows for bends and planned slowdowns, how far it keeps the set speed over a lead, where
+a stop takes it, and how quickly it lets the speed back up. The phantom guards (persistence, the approach check, the
+planned deceleration, trust, lane changes, the speed and depth limits) are the same in every profile. The profile is
+applied after the model, so it acts the same on the built-in model and on Jetlink's big model.
+
 The constants marked PROVISIONAL are starting values; tools/scc_long fits them to the owner's drive logs (stock ACC
 response, plan swing per horizon, braked curves) and the fitted values replace them with their provenance here.
 """
@@ -96,7 +102,7 @@ ACC_GAP_KPH_PER_MS2 = 12.  # each further m/s^2 of braking needs this much more 
 ACC_DECEL_CAP = 1.5        # m/s^2 the stock ACC gives for a lowered set speed; PROVISIONAL
 PRESS_RATE_KPH = 5.        # km/h per s: one 1 km/h press per 0.2 s
 PRESS_RATE_COARSE_KPH = 15.  # km/h per s with 10 km/h steps: taps confirmed one by one, the last 10 km/h by 1 km/h
-A_START = 0.3              # m/s^2: a term acts once its point needs this
+A_START = 0.3              # m/s^2: a term acts once its point needs this (Standard)
 
 # --- output ------------------------------------------------------------------------------------------------------------
 CONFIRM_S = 0.2            # a lower demand must hold this long before the output follows it (one frame never counts)
@@ -124,8 +130,41 @@ def acc_gap(a_req: float) -> float:
   return (ACC_GAP_BASE_KPH + ACC_GAP_KPH_PER_MS2 * max(a_req, 0.)) * KPH
 
 
-def a_lat_limit(v: float) -> float:
-  return float(np.interp(v, A_LAT_BP, A_LAT_V))
+Personality = log.LongitudinalPersonality
+
+
+@dataclass(frozen=True)
+class Profile:
+  name: str
+  a_lat_v: tuple[float, float]  # m/s^2 at A_LAT_BP: the speed a bend is taken at
+  a_start: float                # m/s^2 a point must need before a slowdown starts: lower starts earlier and gentler
+  min_drop_kph: float           # smallest planned drop acted on
+  lead_margin_kph: float        # behind a lead the model term stays this far over its speed
+  stop_target_kph: float        # where a planned stop takes the set speed (the driver brakes)
+  release_s: float              # a running slowdown lets go once the demand has been above it this long
+  restore_delay_s: float        # ICBM's wait before raising the set speed back (SCC-L only)
+
+
+PROFILES = {
+  Personality.relaxed: Profile("relaxed", (2.0, 1.5), 0.2, 4., 5., 25., 0.7, 2.0),
+  Personality.standard: Profile("standard", (A_LAT_V[0], A_LAT_V[1]), A_START, MIN_DROP_KPH, LEAD_MARGIN_KPH,
+                                STOP_TARGET_KPH, RELEASE_S, 1.5),
+  Personality.aggressive: Profile("aggressive", (2.8, 2.1), 0.45, 7., 10., 35., 0.3, 1.0),
+}
+STANDARD = PROFILES[Personality.standard]
+
+
+def profile_for(personality) -> Profile:
+  """The profile for a LongitudinalPersonality (enum or raw int); Standard for anything else."""
+  raw = getattr(personality, 'raw', personality)
+  for k, v in PROFILES.items():
+    if raw == k:
+      return v
+  return STANDARD
+
+
+def a_lat_limit(v: float, profile: Profile = STANDARD) -> float:
+  return float(np.interp(v, A_LAT_BP, profile.a_lat_v))
 
 
 @dataclass
@@ -151,6 +190,7 @@ class LongInputs:
   lead_d: float = 0.
   lead_v: float = 0.
   coarse_steps: bool = False
+  personality: int = Personality.standard
 
 
 def inputs_from_sm(sm, long_enabled: bool, long_override: bool, coarse_steps: bool = False) -> LongInputs:
@@ -164,7 +204,8 @@ def inputs_from_sm(sm, long_enabled: bool, long_override: bool, coarse_steps: bo
     model_ok=bool(sm.alive['modelV2'] and sm.valid['modelV2']), big=bool(model.big),
     t=list(model.position.t), x=list(model.position.x), v=list(model.velocity.x), rate_z=list(model.orientationRate.z),
     lane_change_state=model.meta.laneChangeState.raw, should_stop=bool(model.action.shouldStop),
-    lead=bool(lead.present), lead_d=float(lead.dRel), lead_v=float(lead.vLead), coarse_steps=coarse_steps)
+    lead=bool(lead.present), lead_d=float(lead.dRel), lead_v=float(lead.vLead), coarse_steps=coarse_steps,
+    personality=sm['selfdriveState'].personality.raw)
 
 
 @dataclass
@@ -194,10 +235,10 @@ def read_plan(inp: LongInputs):
           for i in range(n) if 0. < t[i] <= T_MAX_CURVE]
 
 
-def l_eff(inp: LongInputs) -> float:
+def l_eff(inp: LongInputs, profile: Profile = STANDARD) -> float:
   """s before a lowered set speed bites: the ACC's lag plus the presses the cluster still needs to get under vEgo."""
   rate = (PRESS_RATE_COARSE_KPH if inp.coarse_steps else PRESS_RATE_KPH) * KPH
-  return ACC_LAG + max(0., inp.cluster - (inp.v_ego - acc_gap(A_START))) / rate
+  return ACC_LAG + max(0., inp.cluster - (inp.v_ego - acc_gap(profile.a_start))) / rate
 
 
 def required_decel(v_ego: float, target: float, dist: float, lag: float) -> float:
@@ -265,12 +306,13 @@ class Term:
     return onset <= self.last_onset + tol and onset <= self.first_onset - APPROACH_MIN_FRAC * self.travelled + tol
 
   def update(self, start: Candidate | None, onset: float | None, demand: float, cand: Candidate | None, v_ego: float,
-             may_start: bool) -> float:
+             may_start: bool, profile: Profile = STANDARD) -> float:
     """start: the candidate that may start an event, onset: the distance at which its slowdown begins (None: no
     slowdown); demand / cand: the set speed it asks for while active (unset: nothing to lower for) and its point.
     Returns the output (m/s, V_CRUISE_UNSET when idle)."""
     if not self.active:
-      startable = start is not None and may_start and v_ego - start.target >= MIN_DROP_KPH * KPH and start.a_req >= A_START
+      startable = start is not None and may_start and v_ego - start.target >= profile.min_drop_kph * KPH and \
+        start.a_req >= profile.a_start
       now = onset is None or onset <= v_ego * NOW_T
       if not startable:
         self.count = 0
@@ -309,7 +351,7 @@ class Term:
       self.release_count = 0
     elif confirmed >= self.output + RELEASE_KPH * KPH:
       self.release_count += 1
-      if self.release_count >= frames(RELEASE_S):
+      if self.release_count >= frames(profile.release_s):
         if confirmed >= V_CRUISE_UNSET:
           self.reset()
         else:
@@ -369,6 +411,8 @@ class SmartCruiseControlLong:
     self.slow_down = False
     self.curve_ahead = False
     self.coarse_steps = False
+    self.profile = STANDARD
+    self.profile_raw = Personality.standard
 
   @property
   def trusted(self) -> bool:
@@ -395,12 +439,14 @@ class SmartCruiseControlLong:
 
   def _lead_floor(self, inp: LongInputs) -> float:
     if inp.lead and inp.lead_d <= max(LEAD_TIME_GAP * inp.v_ego, LEAD_MIN_DIST):
-      return min(inp.ceiling, inp.lead_v + LEAD_MARGIN_KPH * KPH)
+      return min(inp.ceiling, inp.lead_v + self.profile.lead_margin_kph * KPH)
     return 0.
 
   def update(self, inp: LongInputs) -> None:
     self._update_trust(inp)
     self.coarse_steps = inp.coarse_steps
+    self.profile = prof = profile_for(inp.personality)
+    self.profile_raw = next(k for k, v in PROFILES.items() if v is prof)
     self.enabled = inp.long_enabled
     self.engaged_frames = self.engaged_frames + 1 if inp.long_enabled else 0
     lane_change = self._lane_change(inp)
@@ -412,7 +458,7 @@ class SmartCruiseControlLong:
       return
 
     points = read_plan(inp)
-    lag = l_eff(inp)
+    lag = l_eff(inp, prof)
     self.max_pred_lat_accel = max((k * v ** 2 for _, v, k, _, _ in points), default=0.)
 
     # the driver on the accelerator drops the event until its point has passed
@@ -434,12 +480,12 @@ class SmartCruiseControlLong:
     for dist, _, kappa, near, _ in points:
       if kappa <= 1e-4:
         continue
-      vc = math.sqrt(a_lat_limit(inp.v_ego) / kappa)
-      curve_pts.append((dist, math.sqrt(a_lat_limit(vc) / kappa), near))
+      vc = math.sqrt(a_lat_limit(inp.v_ego, prof) / kappa)
+      curve_pts.append((dist, math.sqrt(a_lat_limit(vc, prof) / kappa), near))
     curve_start = binding(curve_pts, inp, lag)
     curve_demand, curve_cand = envelope(curve_pts, inp, lag)
-    curve_onset = onset_distance([(d, v) for d, v, _ in curve_pts], inp.v_ego - MIN_DROP_KPH * KPH)
-    v_curve = self.curve.update(curve_start, curve_onset, curve_demand, curve_cand, inp.v_ego, may_start)
+    curve_onset = onset_distance([(d, v) for d, v, _ in curve_pts], inp.v_ego - prof.min_drop_kph * KPH)
+    v_curve = self.curve.update(curve_start, curve_onset, curve_demand, curve_cand, inp.v_ego, may_start, prof)
 
     # stop: the model plans to stop with no car ahead
     stop_pt = onset_distance([(d, v) for d, v, _, _, _ in points], STOP_PLAN_KPH * KPH)
@@ -451,14 +497,18 @@ class SmartCruiseControlLong:
     self.stop_ahead = self.stop_frames >= frames(STOP_PERSIST_S)
     stop_cand, stop_demand = None, V_CRUISE_UNSET
     if stop_seen and inp.v_ego < STOP_LOWER_MAX_KPH * KPH:
-      target = STOP_TARGET_KPH * KPH
+      target = prof.stop_target_kph * KPH
       stop_cand = Candidate(target, required_decel(inp.v_ego, target, stop_pt, lag), stop_pt)
       stop_demand = max(target, inp.v_ego - acc_gap(stop_cand.a_req))
-    v_stop = self.stop.update(stop_cand, stop_pt, stop_demand, stop_cand, inp.v_ego, may_start)
+    v_stop = self.stop.update(stop_cand, stop_pt, stop_demand, stop_cand, inp.v_ego, may_start, prof)
 
     # model: the plan's own speed; behind a lead never under the lead's speed + margin
     self.lead_floor = self._lead_floor(inp)
     floor = self.lead_floor
+    if stop_seen:
+      # a planned stop is the stop term's alone (owner choice): to the profile's stop target under STOP_LOWER_MAX_KPH,
+      # a chime only above it, so the model term never takes the set speed lower for it, nor lowers at speed for it
+      floor = max(floor, prof.stop_target_kph * KPH if inp.v_ego < STOP_LOWER_MAX_KPH * KPH else inp.v_ego)
     if self.model.active:
       corroborated = self.curve.active or self.stop.active
       if not corroborated:
@@ -474,8 +524,8 @@ class SmartCruiseControlLong:
     else:
       model_start = binding(model_pts, inp, lag) if trusted else None
       model_demand, model_cand = self._model_demand(model_pts, model_all, inp, lag)
-      model_onset = onset_distance([(d, v) for d, v, _, _ in model_all], inp.v_ego - MIN_DROP_KPH * KPH)
-      v_model = self.model.update(model_start, model_onset, model_demand, model_cand, inp.v_ego, not self.suppressed)
+      model_onset = onset_distance([(d, v) for d, v, _, _ in model_all], inp.v_ego - prof.min_drop_kph * KPH)
+      v_model = self.model.update(model_start, model_onset, model_demand, model_cand, inp.v_ego, not self.suppressed, prof)
     self.v_model, self.v_curve = v_model, v_curve
 
     outputs = {LongReason.model: v_model, LongReason.curve: v_curve, LongReason.stop: v_stop}

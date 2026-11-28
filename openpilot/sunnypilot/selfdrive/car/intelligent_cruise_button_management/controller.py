@@ -12,6 +12,7 @@ from openpilot.common.realtime import DT_CTRL
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.helpers import get_minimum_set_speed
 from openpilot.common.params import Params
 from openpilot.sunnypilot.selfdrive.car.cruise_ext import CRUISE_BUTTON_TIMER, update_manual_button_timers, CAR_SYNC_FRAMES, V_CRUISE_MAX, V_CRUISE_UNSET
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.long_controller import profile_for
 
 LongitudinalPlanSource = custom.LongitudinalPlanSP.LongitudinalPlanSource
 State = custom.IntelligentCruiseButtonManagement.IntelligentCruiseButtonManagementState
@@ -81,6 +82,7 @@ class IntelligentCruiseButtonManagement:
     self.long_veto_event = None  # the SCC-L slowdown the driver overrode with + / RES: ignored until a new one
     self.gap_adjust_frames = 0
     self.plan_fresh = True
+    self.restore_delay_frames = RESTORE_DELAY_FRAMES  # SCC-L: the Driving Personality's
     self.read_params()
 
     self.v_target = 0
@@ -120,6 +122,7 @@ class IntelligentCruiseButtonManagement:
     button pauses ICBM for GAP_ADJUST_FRAMES."""
     long = LP_SP.smartCruiseControl.longControl
     self.long_available = bool(long.available)
+    self.restore_delay_frames = int(profile_for(long.profile).restore_delay_s / DT_CTRL) if self.long_available else RESTORE_DELAY_FRAMES
     if not self.long_available:
       self.long_coarse = False
       self.long_veto_event = None
@@ -142,7 +145,7 @@ class IntelligentCruiseButtonManagement:
       return False
     if self.long_available and not self.plan_fresh:
       return False
-    return not self.hold_set_speed or self.raise_frames >= RESTORE_DELAY_FRAMES
+    return not self.hold_set_speed or self.raise_frames >= self.restore_delay_frames
 
   @property
   def v_cruise_equal(self) -> bool:

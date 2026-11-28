@@ -119,6 +119,44 @@ the camera's range.
   SCC-L had lowered to (SET still engages at the current speed; any `+`/`-` after RES keeps yours).
 * **HUD:** an `SCC-L` chip, blinking while it lowers. Logged in `longitudinalPlanSP.smartCruiseControl.longControl`.
 
+**Driving Personality (Settings -> Toggles) picks SCC-L's profile.** On a stock-ACC car it was greyed out: it only
+tunes openpilot's own longitudinal planner (following distance 1.25 / 1.45 / 1.75 s and braking jerk), which never
+drives here, and neither driving model has a profile input. With SCC-L on it is selectable and sets how early and how
+far SCC-L slows and how fast it picks up. It is applied after the model, so it acts the same on the built-in model and
+on Jetlink's big model. The guards against phantom slowdowns are the same in every profile. The following distance
+stays with the car's own distance button (it is not used to cycle the profile).
+
+| | Relaxed | Standard | Aggressive |
+|---|---|---|---|
+| Bend lateral limit, 40 -> 130 km/h | 2.0 -> 1.5 m/s^2 | 2.4 -> 1.8 | 2.8 -> 2.1 |
+| Starts slowing once a point needs | 0.2 m/s^2 | 0.3 | 0.45 |
+| Smallest planned drop acted on | 4 km/h | 5 | 7 |
+| Behind a car, set speed kept over it by | 5 km/h | 7 | 10 |
+| A planned stop (under 70 km/h) lowers to | 25 km/h | 30 | 35 |
+| Back up after a slowdown: wait | 2.0 s | 1.5 | 1.0 |
+
+Simulated on the provisional ACC model (Fast Steps off unless noted; the same on both models, whose real differences
+only the drive logs will show):
+
+| | Relaxed | Standard | Aggressive |
+|---|---|---|---|
+| City bend R 44 m from 60: entry speed / peak lateral | 37 km/h / 2.5 m/s^2 | 40 / 2.9 | 43 / 3.3 |
+| ... back to 60 after it | 8.1 s (5.0 with Fast Steps) | 6.8 s (4.2) | 5.5 s (3.6) |
+| Country bend R 120 m from 90 | 61 / 2.4, "Slow Down" 79 m before | 64 / 2.7, 44 m before | 68 / 3.0, no alert |
+| ... with Fast Steps | 59 / 2.2 | 63 / 2.6 | 67 / 2.9 |
+| Motorway exit R 60 m from 100 | 69 / 6.2, alert 189 m before | 69 / 6.2, 189 m | 69 / 6.2, 175 m |
+| ... with Fast Steps | 46 / 2.7 | 49 / 3.1 | 52 / 3.4 |
+| Hairpin R 15 m from 50 | 24 / 3.0 | 25 / 3.3 | 27 / 3.8 |
+| Behind a car at 40 (set 70): lowest set speed | 45 | 47 | never lowered |
+| Stop from 50 with no car ahead: set speed / speed at the line | 25 / 30 | 30 / 35 | 35 / 39 (chime 112 m before) |
+| A model slowdown 60 -> 40 with no bend | 45 (the 15 km/h cap) | 45 | 45 |
+| 10 min of a noisy straight at 90 | 0 presses | 0 | 0 |
+| 12 random twisty 4 km roads: bends over 3 m/s^2 / average speed | 28 / 70 km/h | 33 / 73 | 53 / 75 |
+
+Recommended: Standard; Relaxed on mountain passes, wet roads and at night; Aggressive only on dry roads you know. On
+fast roads Fast Steps matters more than the profile (after its on-car test). Without it a sharp motorway exit is beyond
+what the ACC's braking and 1 km/h presses can do in the camera's range: SCC-L slows and says "Slow Down", you brake.
+
 **Fast Steps (10 km/h), a sub-toggle, off by default.** ICBM moves the set speed 1 km/h per press, at most 5 km/h per
 second (90 -> 50 takes 8 s). With Fast Steps, big changes use the rocker's taps (a driver's tap moved the set speed to
 the next multiple of 10 on this car), then 1 km/h presses to land exactly: 87 -> 52 is 80, 70, 60, then 8 x -1, about

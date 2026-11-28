@@ -27,6 +27,12 @@ DESCRIPTIONS = {
     "In relaxed mode sunnypilot will stay further away from lead cars. On supported cars, you can cycle through these personalities with " +
     "your steering wheel distance button."
   ),
+  "LongitudinalPersonalitySccL": tr_noop(
+    "With SCC-L on this car's stock ACC: Relaxed slows earlier and further for bends and the model's slowdowns, stays " +
+    "closer to the speed of a car ahead and picks speed back up slower; Aggressive takes bends faster, slows later and " +
+    "picks up sooner. Every profile keeps the same guards against phantom slowdowns. The following distance stays with " +
+    "the car's own distance button."
+  ),
   "IsLdwEnabled": tr_noop(
     "Receive alerts to steer back into the lane when your vehicle drifts over a detected lane line " +
     "without a turn signal activated while driving over 31 mph (50 km/h)."
@@ -180,7 +186,11 @@ class TogglesLayout(Widget):
         # no long for now
         self._toggles["ExperimentalMode"].action_item.set_enabled(False)
         self._toggles["ExperimentalMode"].action_item.set_state(False)
-        self._long_personality_setting.action_item.set_enabled(False)
+        # SCC-L (stock ACC + ICBM) gives the Driving Personality something to tune: how it slows and picks up
+        scc_l_on = ui_state.has_icbm and self._params.get_bool("SmartCruiseControlLong")
+        self._long_personality_setting.action_item.set_enabled(scc_l_on)
+        self._long_personality_setting.set_description(
+          lambda on=scc_l_on: tr(DESCRIPTIONS["LongitudinalPersonalitySccL" if on else "LongitudinalPersonality"]))
         self._params.remove("ExperimentalMode")
 
         unavailable = tr("Experimental mode is currently unavailable on this car since the car's stock ACC is used for longitudinal control.")

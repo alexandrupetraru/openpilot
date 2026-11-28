@@ -263,6 +263,7 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
       eventId @15 :UInt32;          # changes with every new lowering event
       stopAhead @16 :Bool;          # the model plans to stop with no car ahead
       coarseSteps @17 :Bool;        # ICBM may use 10 km/h steps (owner setting, after the on-car test)
+      profile @18 :UInt8 = 1;       # Driving Personality in use (log.LongitudinalPersonality: 0 aggressive, 1 standard, 2 relaxed)
     }
 
     enum LongState {

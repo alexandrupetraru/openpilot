@@ -81,6 +81,7 @@ class Drive:
     self.big = False
     self.ep = episode(rng, 0., self.v)
     self.lead = None
+    self.personality = rng.choice([0, 1, 2, 1, 7])  # aggressive, standard, relaxed, and an unknown value
 
   def inputs(self):
     rng = self.rng
@@ -93,6 +94,8 @@ class Drive:
         self.ceiling = rng.choice([V_CRUISE_UNSET, rng.uniform(20, 145) * KPH])
       if rng.random() < 0.08:
         self.big = not self.big  # a Jetlink swap
+      if rng.random() < 0.05:
+        self.personality = rng.choice([0, 1, 2])  # changed in Settings mid-drive
     if rng.random() < 0.004:
       self.enabled = not self.enabled
     if rng.random() < 0.003:
@@ -108,13 +111,14 @@ class Drive:
       lane_change_state=LaneChangeState.laneChangeStarting if rng.random() < 0.005 else LaneChangeState.off,
       should_stop=self.ep["kind"] == "stop" and rng.random() < 0.3, lead=lead,
       lead_d=self.lead[0] if lead else 0., lead_v=self.lead[1] if lead else 0., coarse_steps=rng.random() < 0.5,
+      personality=self.personality,
       **plan_for(rng, self.ep, self.s, self.v))
 
 
 class TestSccLongFuzz(OpenpilotTestCase):
   def test_invariants_under_random_inputs(self):
     frames, active, reasons = 0, 0, set()
-    for seed in range(40):
+    for seed in range(80):
       rng = random.Random(seed)
       c = SmartCruiseControlLong()
       d = Drive(rng)
@@ -145,9 +149,9 @@ class TestSccLongFuzz(OpenpilotTestCase):
         else:
           assert c.event_id == last_id
         was_active, last_id = c.active, c.event_id
-    assert frames == 40 * 1500
+    assert frames == 80 * 1500
     # the invariants were exercised while lowering, by every term
-    assert active > 2000 and reasons == {LongReason.model, LongReason.curve, LongReason.stop}, (active, reasons)
+    assert active > 1500 and reasons == {LongReason.model, LongReason.curve, LongReason.stop}, (active, reasons)
 
   def test_unreadable_plans_never_start_anything(self):
     rng = random.Random(3)

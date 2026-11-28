@@ -629,7 +629,7 @@
               "key": "LongitudinalPersonality",
               "widget": "multiple_button",
               "title": "Driving Personality",
-              "description": "Standard is recommended. In aggressive mode, sunnypilot will follow lead cars closer and be more aggressive with the gas and brake. In relaxed mode sunnypilot will stay further away from lead cars. On supported cars, you can cycle through these personalities with your steering wheel distance button.",
+              "description": "Standard is recommended. In aggressive mode, sunnypilot will follow lead cars closer and be more aggressive with the gas and brake. In relaxed mode sunnypilot will stay further away from lead cars. On supported cars, you can cycle through these personalities with your steering wheel distance button. With SCC-L on a stock-ACC car, Relaxed slows earlier and further for bends and picks speed back up slower, Aggressive takes bends faster and picks up sooner; the following distance stays with the car's own distance button.",
               "options": [
                 {
                   "value": 0,
@@ -646,9 +646,29 @@
               ],
               "enablement": [
                 {
-                  "type": "capability",
-                  "field": "has_longitudinal_control",
-                  "equals": true
+                  "type": "any",
+                  "conditions": [
+                    {
+                      "type": "capability",
+                      "field": "has_longitudinal_control",
+                      "equals": true
+                    },
+                    {
+                      "type": "all",
+                      "conditions": [
+                        {
+                          "type": "capability",
+                          "field": "has_icbm",
+                          "equals": true
+                        },
+                        {
+                          "type": "param",
+                          "key": "SmartCruiseControlLong",
+                          "equals": true
+                        }
+                      ]
+                    }
+                  ]
                 }
               ]
             },
