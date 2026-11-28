@@ -145,11 +145,17 @@ class Profile:
   restore_delay_s: float        # ICBM's wait before raising the set speed back (SCC-L only)
 
 
+# Standard is SCC-L with no profile chosen and is never tuned. Relaxed and Aggressive were searched in closed loop
+# (tools/scc_long/tune_profiles.py, 2026-11-28, on the PROVISIONAL ACC model): 451 candidates each, each kept on its own
+# side of Standard, scored on reaching the profile's target lateral acceleration in bends (calm 2.0 -> 1.4 m/s^2 from
+# 40 to 130 km/h, brisk 3.0 -> 2.0) with no phantom press, no unwarned over-target bend, alerts, progress and presses;
+# checked on held-out bends and roads and on unseen mountain and motorway roads on both models. The stop target and the
+# margin over a lead are preferences, not tuned. Re-run the search after fit_acc_plant.py has fitted the ACC.
 PROFILES = {
-  Personality.relaxed: Profile("relaxed", (2.0, 1.5), 0.2, 4., 5., 25., 0.7, 2.0),
+  Personality.relaxed: Profile("relaxed", (2.2, 1.8), 0.23, 4.5, 5., 25., 0.9, 1.6),
   Personality.standard: Profile("standard", (A_LAT_V[0], A_LAT_V[1]), A_START, MIN_DROP_KPH, LEAD_MARGIN_KPH,
                                 STOP_TARGET_KPH, RELEASE_S, 1.5),
-  Personality.aggressive: Profile("aggressive", (2.8, 2.1), 0.45, 7., 10., 35., 0.3, 1.0),
+  Personality.aggressive: Profile("aggressive", (3.0, 2.0), 0.42, 5., 10., 35., 0.12, 1.4),
 }
 STANDARD = PROFILES[Personality.standard]
 
@@ -161,6 +167,14 @@ def profile_for(personality) -> Profile:
     if raw == k:
       return v
   return STANDARD
+
+
+def landing(v_ego: float, target: float) -> float:
+  """The set speed that brings the car down to target. The stock ACC only coasts while its set speed is within
+  ACC_GAP_BASE_KPH under the car's speed, so a set speed of exactly the target leaves the car that much too fast (a
+  hairpin from 50 km/h was entered at 25-27 instead of 22, 3.0-3.8 m/s^2): while the car is still faster than the
+  target the set speed sits that far under it, once there it is the target."""
+  return target - ACC_GAP_BASE_KPH * KPH if v_ego > target + 0.5 * KPH else target
 
 
 def a_lat_limit(v: float, profile: Profile = STANDARD) -> float:
@@ -214,6 +228,7 @@ class Candidate:
   a_req: float       # m/s^2 the point needs from the car
   dist: float        # m to the point
   near: bool = True  # inside the camera's near field
+  drop: float = 0.   # m/s the car would be over the target there
 
 
 def read_plan(inp: LongInputs):
@@ -247,15 +262,33 @@ def required_decel(v_ego: float, target: float, dist: float, lag: float) -> floa
   return (v_ego ** 2 - target ** 2) / (2. * max(dist - v_ego * lag, 1.))
 
 
-def binding(points, inp: LongInputs, lag: float, min_drop: float = 0.) -> Candidate | None:
-  """The point that needs the hardest braking among (dist, target, near) points at least min_drop under vEgo."""
+ACCEL_PROJECT_MAX = 1.5  # m/s^2: the most of the car's measured acceleration carried forward to a point
+
+
+def projected(inp: LongInputs, dist: float) -> float:
+  """The car's speed when it reaches a point dist ahead: still accelerating toward the ACC's set speed. Leaving a slow
+  section with the set speed back up, the car can reach a bend faster than it is now (logged in the profile search:
+  an R 183 m bend entered at 77-85 km/h from 71 and accelerating, with no slowdown, because nothing was over the
+  bend's speed yet)."""
+  # toward the higher of the car's set speed and the driver's: ICBM may still be raising the one toward the other
+  heading = max(inp.cluster, inp.ceiling if inp.ceiling < V_CRUISE_UNSET else 0.)
+  if inp.a_ego <= 0. or heading <= inp.v_ego:
+    return inp.v_ego
+  t = dist / max(inp.v_ego, 1.)
+  return min(heading, inp.v_ego + min(inp.a_ego, ACCEL_PROJECT_MAX) * t)
+
+
+def binding(points, inp: LongInputs, lag: float, min_drop: float = 0., project: bool = False) -> Candidate | None:
+  """The point that needs the hardest braking among (dist, target, near) points the car would be at least min_drop
+  over: at its speed now, or (project) at the speed it will have reached there."""
   best = None
   for dist, target, near in points:
-    if inp.v_ego - target < max(min_drop, 1e-3):
+    v_ref = max(inp.v_ego, projected(inp, dist)) if project else inp.v_ego
+    if v_ref - target < max(min_drop, 1e-3):
       continue
-    a = required_decel(inp.v_ego, target, dist, lag)
+    a = required_decel(v_ref, target, dist, lag)
     if best is None or a > best.a_req:
-      best = Candidate(target, a, dist, near)
+      best = Candidate(target, a, dist, near, v_ref - target)
   return best
 
 
@@ -267,7 +300,7 @@ def envelope(points, inp: LongInputs, lag: float) -> tuple[float, Candidate | No
     if target >= inp.ceiling:
       continue
     a = required_decel(inp.v_ego, target, dist, lag)
-    want = max(target, inp.v_ego - acc_gap(a))
+    want = max(landing(inp.v_ego, target), inp.v_ego - acc_gap(a))
     if want < best:
       best, best_cand = want, Candidate(target, a, dist, near)
   return best, best_cand
@@ -311,7 +344,7 @@ class Term:
     slowdown); demand / cand: the set speed it asks for while active (unset: nothing to lower for) and its point.
     Returns the output (m/s, V_CRUISE_UNSET when idle)."""
     if not self.active:
-      startable = start is not None and may_start and v_ego - start.target >= profile.min_drop_kph * KPH and \
+      startable = start is not None and may_start and start.drop >= profile.min_drop_kph * KPH and \
         start.a_req >= profile.a_start
       now = onset is None or onset <= v_ego * NOW_T
       if not startable:
@@ -338,7 +371,7 @@ class Term:
       self.active_frames = 0
       self.output = min(demand, V_CRUISE_UNSET)
       if self.output >= V_CRUISE_UNSET:  # started on a point the demand does not see: hold the speed it asks for
-        self.output = max(start.target, v_ego - acc_gap(start.a_req))
+        self.output = max(landing(v_ego, start.target), v_ego - acc_gap(start.a_req))
       self.candidate = cand or start
       return self.output
 
@@ -482,7 +515,7 @@ class SmartCruiseControlLong:
         continue
       vc = math.sqrt(a_lat_limit(inp.v_ego, prof) / kappa)
       curve_pts.append((dist, math.sqrt(a_lat_limit(vc, prof) / kappa), near))
-    curve_start = binding(curve_pts, inp, lag)
+    curve_start = binding(curve_pts, inp, lag, project=True)
     curve_demand, curve_cand = envelope(curve_pts, inp, lag)
     curve_onset = onset_distance([(d, v) for d, v, _ in curve_pts], inp.v_ego - prof.min_drop_kph * KPH)
     v_curve = self.curve.update(curve_start, curve_onset, curve_demand, curve_cand, inp.v_ego, may_start, prof)
@@ -498,8 +531,9 @@ class SmartCruiseControlLong:
     stop_cand, stop_demand = None, V_CRUISE_UNSET
     if stop_seen and inp.v_ego < STOP_LOWER_MAX_KPH * KPH:
       target = prof.stop_target_kph * KPH
-      stop_cand = Candidate(target, required_decel(inp.v_ego, target, stop_pt, lag), stop_pt)
-      stop_demand = max(target, inp.v_ego - acc_gap(stop_cand.a_req))
+      v_ref = max(inp.v_ego, projected(inp, stop_pt))
+      stop_cand = Candidate(target, required_decel(v_ref, target, stop_pt, lag), stop_pt, True, v_ref - target)
+      stop_demand = max(landing(inp.v_ego, target), inp.v_ego - acc_gap(stop_cand.a_req))
     v_stop = self.stop.update(stop_cand, stop_pt, stop_demand, stop_cand, inp.v_ego, may_start, prof)
 
     # model: the plan's own speed; behind a lead never under the lead's speed + margin
@@ -542,6 +576,13 @@ class SmartCruiseControlLong:
     hardest = max(hard, key=lambda c: c.a_req, default=None)
     needs = hardest is not None and hardest.a_req > ACC_DECEL_CAP + SLOW_DOWN_MARGIN and \
             inp.v_ego - hardest.target >= SLOW_DOWN_DROP_KPH * KPH
+    # a bend tighter than the ACC can slow for at all: its lowest set speed plus the band it only coasts in (a hairpin);
+    # not with the blinker on, a turn the driver is already braking for
+    too_tight = curve_start is not None and curve_start.target < MIN_V + ACC_GAP_BASE_KPH * KPH and \
+      curve_start.drop >= SLOW_DOWN_DROP_KPH * KPH and not (inp.left_blinker or inp.right_blinker)
+    # a turn (blinker under LANE_CHANGE_SPEED_KPH) is the driver's to brake for: no alert for it
+    turning = (inp.left_blinker or inp.right_blinker) and inp.v_ego < LANE_CHANGE_SPEED_KPH * KPH
+    needs = (needs or too_tight) and not turning
     self.slow_down_frames = self.slow_down_frames + 1 if needs else 0
     self.slow_down = self.slow_down_frames >= frames(SLOW_DOWN_PERSIST_S)
     self.curve_ahead = (curve_start is not None and self.engaged_frames <= frames(CURVE_AHEAD_WINDOW_S) and
@@ -560,7 +601,7 @@ class SmartCruiseControlLong:
       return V_CRUISE_UNSET, None
     cand = binding(points, inp, lag, min_drop=MODEL_CONTINUE_DROP_KPH * KPH)
     if cand is not None:
-      return max(cand.target, inp.v_ego - acc_gap(cand.a_req)), cand
+      return max(landing(inp.v_ego, cand.target), inp.v_ego - acc_gap(cand.a_req)), cand
     rising = max((v for _, v, _, _ in plan), default=0.)
     if rising >= inp.v_ego + RELEASE_KPH * KPH:
       return V_CRUISE_UNSET, None

@@ -110,8 +110,14 @@ the camera's range.
   the set speed at once: it lowers it as far under the car's speed as the braking the bend needs, starting when the bend
   needs 0.3 m/s^2, so the car slows on the model's timing. It counts the presses still needed before a lower set speed
   bites.
+* **Landing on the bend's speed.** The ACC only coasts while its set speed is within ~4 km/h under the car's, so
+  while the car is still faster than a bend's speed SCC-L sets 4 km/h under it, then the bend's speed once there
+  (without this a hairpin from 50 was entered at 25-27 instead of 22 km/h). A bend or stop is judged at the speed the car
+  will have reached there: leaving a slow bend with the set speed coming back up, the next one is not missed.
 * **Alerts.** **"Slow Down / Too sharp for cruise"** when the road ahead needs more braking than the ACC gives
-  (about 1.5 m/s^2 now); **"Curve Ahead / Set speed is high"** just after engaging with the set speed 20 km/h over a bend.
+  (about 1.5 m/s^2 now), or a bend is tighter than it can slow for at all (under ~24 km/h: its 20 km/h floor plus the
+  coast band); not for a turn with the blinker under 50 km/h, which you brake for. **"Curve Ahead / Set speed is
+  high"** just after engaging with the set speed 20 km/h over a bend.
 * **You win.** The accelerator drops the current slowdown until its point has passed. `+`/RES during a slowdown drops
   it too (ICBM no longer presses back down 1.5 s later); `-` never does. The distance button stops Fast Steps' rocker
   taps for 3 s (its open menu can turn a tap into a gap change); 1 km/h presses carry on, so a bend never waits.
@@ -128,30 +134,40 @@ stays with the car's own distance button (it is not used to cycle the profile).
 
 | | Relaxed | Standard | Aggressive |
 |---|---|---|---|
-| Bend lateral limit, 40 -> 130 km/h | 2.0 -> 1.5 m/s^2 | 2.4 -> 1.8 | 2.8 -> 2.1 |
-| Starts slowing once a point needs | 0.2 m/s^2 | 0.3 | 0.45 |
-| Smallest planned drop acted on | 4 km/h | 5 | 7 |
+| Bend lateral limit, 40 -> 130 km/h | 2.2 -> 1.8 m/s^2 | 2.4 -> 1.8 | 3.0 -> 2.0 |
+| Starts slowing once a point needs | 0.23 m/s^2 | 0.3 | 0.42 |
+| Smallest planned drop acted on | 4.5 km/h | 5 | 5 |
+| Lets a slowdown go after | 0.9 s | 0.5 | 0.12 |
+| Back up after a slowdown: wait | 1.6 s | 1.5 | 1.4 |
 | Behind a car, set speed kept over it by | 5 km/h | 7 | 10 |
 | A planned stop (under 70 km/h) lowers to | 25 km/h | 30 | 35 |
-| Back up after a slowdown: wait | 2.0 s | 1.5 | 1.0 |
+
+**Standard is SCC-L with no profile chosen** (the same frame for frame, tested) and is never tuned. Relaxed and
+Aggressive were searched in closed loop (`tools/scc_long/tune_profiles.py`, 451 candidates each, SCC-L + ICBM + the
+ACC model): each kept on its own side of Standard, scored on reaching its target lateral acceleration in bends (calm
+2.0 -> 1.4 m/s^2 from 40 to 130 km/h, brisk 3.0 -> 2.0) with hard rules (no press on noisy or phantom-laden roads,
+never over the set speed or under 20 km/h, no over-target bend without a "Slow Down" first, stop line under 40 km/h).
+My first guess for Aggressive (2.8 -> 2.1) broke a hard rule (an R 52 m bend taken too fast unwarned); the tuned one
+passes on training, held-out, mountain and motorway roads, on both models. The stop target and the margin over a car
+ahead are preferences, not tuned. `test_scc_long_profiles_tuned.py` keeps every profile to the hard rules.
 
 Simulated on the provisional ACC model (Fast Steps off unless noted; the same on both models, whose real differences
 only the drive logs will show):
 
 | | Relaxed | Standard | Aggressive |
 |---|---|---|---|
-| City bend R 44 m from 60: entry speed / peak lateral | 37 km/h / 2.5 m/s^2 | 40 / 2.9 | 43 / 3.3 |
-| ... back to 60 after it | 8.1 s (5.0 with Fast Steps) | 6.8 s (4.2) | 5.5 s (3.6) |
-| Country bend R 120 m from 90 | 61 / 2.4, "Slow Down" 79 m before | 64 / 2.7, 44 m before | 68 / 3.0, no alert |
-| ... with Fast Steps | 59 / 2.2 | 63 / 2.6 | 67 / 2.9 |
+| City bend R 44 m from 60: entry speed / peak lateral | 36 km/h / 2.3 m/s^2 | 37 / 2.4 | 42 / 3.1 |
+| ... back to 60 after it | 5.9 s (3.2 with Fast Steps) | 5.3 s (2.8) | 3.9 s (3.8) |
+| Country bend R 120 m from 90 | 60 / 2.3, "Slow Down" 60 m before | 61 / 2.4 | 66 / 2.8 |
+| ... with Fast Steps | 58 / 2.2 | 60 / 2.3 | 66 / 2.8 |
 | Motorway exit R 60 m from 100 | 69 / 6.2, alert 189 m before | 69 / 6.2, 189 m | 69 / 6.2, 175 m |
-| ... with Fast Steps | 46 / 2.7 | 49 / 3.1 | 52 / 3.4 |
-| Hairpin R 15 m from 50 | 24 / 3.0 | 25 / 3.3 | 27 / 3.8 |
-| Behind a car at 40 (set 70): lowest set speed | 45 | 47 | never lowered |
-| Stop from 50 with no car ahead: set speed / speed at the line | 25 / 30 | 30 / 35 | 35 / 39 (chime 112 m before) |
-| A model slowdown 60 -> 40 with no bend | 45 (the 15 km/h cap) | 45 | 45 |
-| 10 min of a noisy straight at 90 | 0 presses | 0 | 0 |
-| 12 random twisty 4 km roads: bends over 3 m/s^2 / average speed | 28 / 70 km/h | 33 / 73 | 53 / 75 |
+| ... with Fast Steps | 45 / 2.7 | 47 / 2.8 | 50 / 3.2 |
+| Hairpin R 15 m from 50 | 24 / 3.1, alert 135 m before | 24 / 3.1, alert 135 m | 25 / 3.2 |
+| Behind a car at 40 (set 70): lowest set speed | 46 | 49 | 52 |
+| Stop from 50 with no car ahead: speed at the line | 27 | 31 | 35 (chime 112 m before) |
+| 10 min of a noisy straight at 90 (twice the noise too) | 0 presses | 0 | 0 |
+| 12 random twisty 4 km roads: bends over 3 m/s^2 / average speed | 28 / 71 km/h | 28 / 72 | 34 / 75 |
+| 8 mountain roads (bends every 50-200 m): alerts per km / average speed | 3.3 / 39 km/h | 3.0 / 41 | 2.1 / 44 |
 
 Recommended: Standard; Relaxed on mountain passes, wet roads and at night; Aggressive only on dry roads you know. On
 fast roads Fast Steps matters more than the profile (after its on-car test). Without it a sharp motorway exit is beyond

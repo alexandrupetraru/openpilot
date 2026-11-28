@@ -128,7 +128,8 @@ class TestSccLong(OpenpilotTestCase):
     d = Drive(50)
     d.run(frames(20.), curvature=bend(150., 80., 44.))
     v_bend = math.sqrt(lc.a_lat_limit(10.) / (1. / 44.))
-    assert d.lowest_kph is not None and abs(d.lowest_kph - math.floor(v_bend / KPH)) <= 1
+    # held faster than the bend (the car here never slows), the set speed sits the ACC's coast band under its speed
+    assert d.lowest_kph is not None and abs(d.lowest_kph - math.floor(v_bend / KPH - lc.ACC_GAP_BASE_KPH)) <= 1
     assert d.c.reason in (LongReason.curve, LongReason.none)
 
   def test_bend_held_while_driven_then_released(self):
@@ -210,7 +211,7 @@ class TestSccLong(OpenpilotTestCase):
       assert chimed, v_kph
       assert (d.lowest_kph is not None) == lowers, v_kph
       if lowers:
-        assert d.lowest_kph >= lc.STOP_TARGET_KPH - 1
+        assert d.lowest_kph >= lc.STOP_TARGET_KPH - lc.ACC_GAP_BASE_KPH - 1
     # a car close ahead is what the model stops for: the radar follows it, no chime
     d = Drive(50)
     d.run(frames(3.), v_at=slowing(50 * KPH, 2., 0., 2.), drive=False, lead=True, lead_d=25., lead_v=0.)
@@ -257,14 +258,48 @@ class TestSccLongProfiles(OpenpilotTestCase):
   def test_profiles_table(self):
     rel, std, agg = (lc.profile_for(p) for p in PERSONALITIES)
     assert std is lc.STANDARD and std.a_lat_v == tuple(lc.A_LAT_V) and std.a_start == lc.A_START
-    assert rel.a_lat_v[0] < std.a_lat_v[0] < agg.a_lat_v[0] and rel.a_lat_v[1] < std.a_lat_v[1] < agg.a_lat_v[1]
+    # each profile on its own side of Standard in every value (the search keeps them there), and apart where it shows
+    assert rel.a_lat_v[0] < std.a_lat_v[0] < agg.a_lat_v[0] and rel.a_lat_v[1] <= std.a_lat_v[1] < agg.a_lat_v[1]
     assert rel.a_start < std.a_start < agg.a_start
+    assert rel.min_drop_kph <= std.min_drop_kph <= agg.min_drop_kph
+    assert rel.release_s >= std.release_s >= agg.release_s
     assert rel.restore_delay_s > std.restore_delay_s > agg.restore_delay_s
     assert rel.lead_margin_kph < std.lead_margin_kph < agg.lead_margin_kph
+    assert rel.stop_target_kph < std.stop_target_kph < agg.stop_target_kph
     assert all(p.stop_target_kph >= 20 for p in (rel, std, agg))
-    assert agg.a_lat_v[0] <= 3.0 and agg.a_lat_v[1] <= 2.2  # even Aggressive corners like a calm driver
+    assert agg.a_lat_v[0] <= 3.0 and agg.a_lat_v[1] <= 2.2  # Aggressive corners like a brisk driver, not a racer
     for bad in (3, -1, 255, None):
       assert lc.profile_for(bad) is std
+
+  def test_standard_is_scc_long_without_a_profile(self):
+    # Standard is exactly SCC-L with no profile chosen: the module's own values, and frame-for-frame the same as an
+    # input without a personality or with one it does not know
+    std = lc.STANDARD
+    assert std is lc.PROFILES[log.LongitudinalPersonality.standard]
+    assert std.a_lat_v == tuple(lc.A_LAT_V) and std.a_start == lc.A_START and std.min_drop_kph == lc.MIN_DROP_KPH
+    assert std.lead_margin_kph == lc.LEAD_MARGIN_KPH and std.stop_target_kph == lc.STOP_TARGET_KPH and std.release_s == lc.RELEASE_S
+    from openpilot.common.realtime import DT_CTRL
+    from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.controller import RESTORE_DELAY_FRAMES
+    assert int(std.restore_delay_s / DT_CTRL) == RESTORE_DELAY_FRAMES  # ICBM's wait, as without SCC-L
+    from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.tests.test_scc_long_fuzz import Drive as FuzzDrive
+    import random
+    for seed in range(12):
+      runs = []
+      for personality in ("absent", log.LongitudinalPersonality.standard, 7, -1):
+        rng = random.Random(seed)
+        c = lc.SmartCruiseControlLong()
+        d = FuzzDrive(rng)
+        trace = []
+        for _ in range(800):
+          inp = d.inputs()
+          if personality == "absent":
+            inp = lc.LongInputs(**{k: v for k, v in inp.__dict__.items() if k != "personality"})
+          else:
+            inp.personality = personality
+          c.update(inp)
+          trace.append((c.active, c.output_v_target, c.reason, c.slow_down, c.stop_ahead, c.event_id))
+        runs.append(trace)
+      assert runs[0] == runs[1] == runs[2] == runs[3], seed
 
   def test_relaxed_slows_earlier_and_lower_aggressive_later_and_less(self):
     for big in MODELS:
@@ -282,7 +317,7 @@ class TestSccLongProfiles(OpenpilotTestCase):
       assert starts[0] <= starts[1] <= starts[2], (big, starts)
       for low, p in zip(lows, PERSONALITIES, strict=True):
         v = math.sqrt(lc.a_lat_limit(10., lc.profile_for(p)) * 44.)
-        assert abs(low - math.floor(v / KPH)) <= 1, (big, p, low)
+        assert abs(low - math.floor(v / KPH - lc.ACC_GAP_BASE_KPH)) <= 1, (big, p, low)
 
   def test_phantom_guards_in_every_profile_and_model(self):
     v = 60 * KPH
@@ -332,7 +367,8 @@ class TestSccLongProfiles(OpenpilotTestCase):
         for _ in range(frames(3.)):
           d.run(1, v_at=slowing(v, max(0., 4. - d.s / v), 0., 2.))
         assert d.c.stop_ahead
-        assert abs(d.lowest_kph - lc.profile_for(p).stop_target_kph) <= 1, (big, p, d.lowest_kph)
+        expected = max(20., lc.profile_for(p).stop_target_kph - lc.ACC_GAP_BASE_KPH)  # held faster than the target
+        assert abs(d.lowest_kph - expected) <= 1, (big, p, d.lowest_kph)
 
   def test_a_stop_at_speed_never_lowers_in_any_profile_or_model(self):
     # owner choice: over 70 km/h a planned stop only chimes; the model term must not lower for it either
@@ -353,3 +389,37 @@ class TestSccLongProfiles(OpenpilotTestCase):
       d.run(frames(30.), curvature=bend(100., 60., 30.))
       held[p] = sum(o is not None for o in d.outputs)
     assert held[PERSONALITIES[0]] >= held[PERSONALITIES[1]] >= held[PERSONALITIES[2]], held
+
+
+class TestSccLongLandingAndProjection(OpenpilotTestCase):
+  def test_the_set_speed_lands_the_car_on_the_bend_speed(self):
+    # faster than the target: the set speed sits the ACC's coast band under it; at the target it is the target
+    t = 40 * KPH
+    assert abs(lc.landing(50 * KPH, t) - (t - lc.ACC_GAP_BASE_KPH * KPH)) < 1e-9
+    assert lc.landing(t, t) == t and lc.landing(30 * KPH, t) == t
+
+  def test_a_bend_ahead_of_an_accelerating_car_is_slowed_for(self):
+    # leaving a slow section, set speed back up: at 71 km/h and accelerating, a bend for 73 km/h 120 m ahead
+    for big in MODELS:
+      d = Drive(71, ceiling_kph=90, big=big, a_ego=1.0, cluster=90 * KPH)
+      d.run(frames(2.), curvature=bend(120., 100., 183.), drive=False)
+      assert d.c.active and d.c.reason == LongReason.curve, big
+      assert d.c.output_v_target / KPH <= 74, d.c.output_v_target / KPH
+      # the same car not accelerating: nothing to do yet
+      d = Drive(71, ceiling_kph=90, big=big, a_ego=0., cluster=71 * KPH)
+      d.run(frames(2.), curvature=bend(120., 100., 183.), drive=False)
+      assert not d.c.active, big
+
+  def test_a_bend_tighter_than_the_acc_can_slow_for_is_announced(self):
+    d = Drive(50)
+    alerted = False
+    for _ in range(frames(10.)):
+      d.run(1, curvature=bend(150., 30., 12.))  # a hairpin: under 20 km/h + the coast band
+      alerted |= d.c.slow_down
+    assert alerted
+    # a turn at a junction with the blinker on: the driver is braking for it, no alert
+    d = Drive(30)
+    for _ in range(frames(6.)):
+      d.run(1, curvature=bend(60., 20., 10.), right_blinker=True)
+      assert not d.c.slow_down
+

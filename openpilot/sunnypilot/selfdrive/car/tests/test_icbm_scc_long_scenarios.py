@@ -70,7 +70,8 @@ class Loop:
 
   def step(self, buttons=(), override=False):
     if self.frame % MODEL_EVERY == 0:
-      self.scc.update(LongInputs(long_enabled=True, long_override=override, v_ego=self.car.v, cluster=self.car.set_kph * CV.KPH_TO_MS,
+      self.scc.update(LongInputs(long_enabled=True, long_override=override, v_ego=self.car.v, a_ego=self.car.a,
+                                 cluster=self.car.set_kph * CV.KPH_TO_MS,
                                  ceiling=self.ceiling * CV.KPH_TO_MS, model_ok=True, coarse_steps=self.coarse,
                                  personality=self.personality, big=self.big, **self.plan(), **self.lead_now()))
       lp = _lp_sp()
