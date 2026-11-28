@@ -113,19 +113,30 @@ the camera's range.
 * **Alerts.** **"Slow Down / Too sharp for cruise"** when the road ahead needs more braking than the ACC gives
   (about 1.5 m/s^2 now); **"Curve Ahead / Set speed is high"** just after engaging with the set speed 20 km/h over a bend.
 * **You win.** The accelerator drops the current slowdown until its point has passed. `+`/RES during a slowdown drops
-  it too (ICBM no longer presses back down 1.5 s later). The distance button pauses ICBM for 3 s (its open menu can
-  turn a rocker tap into a gap change).
+  it too (ICBM no longer presses back down 1.5 s later); `-` never does. The distance button stops Fast Steps' rocker
+  taps for 3 s (its open menu can turn a tap into a gap change); 1 km/h presses carry on, so a bend never waits.
 * **After you brake.** Braking cancels the ACC; RES within 60 s brings back the set speed you had before, not the one
   SCC-L had lowered to (SET still engages at the current speed; any `+`/`-` after RES keeps yours).
 * **HUD:** an `SCC-L` chip, blinking while it lowers. Logged in `longitudinalPlanSP.smartCruiseControl.longControl`.
 
 **Fast Steps (10 km/h), a sub-toggle, off by default.** ICBM moves the set speed 1 km/h per press, at most 5 km/h per
-second (90 -> 50 takes 8 s). With Fast Steps, a big change is made with the rocker's 10 km/h taps where a tap lands at
-or short of the target, then 1 km/h presses to land exactly (87 -> 52: 80, 70, 60, then 8 x -1; never past the target
-going up). One step is never taken twice before the car shows it. openpilot has never sent the rocker on Gen 2, so
-**test it once before turning it on**: empty road, engaged at 60 km/h with SCC-L on, hands on. Watch the HUD set speed
-when SCC-L lowers for the first bend: it must go 60 -> 50 in one step, then by 1; afterwards back up by one 10 km/h
-step. If a tap does anything else (a gap change, a jump past the target), turn Fast Steps off and send the drive.
+second (90 -> 50 takes 8 s). With Fast Steps, big changes use the rocker's taps (a driver's tap moved the set speed to
+the next multiple of 10 on this car), then 1 km/h presses to land exactly: 87 -> 52 is 80, 70, 60, then 8 x -1, about
+2 s. What a tap sent by openpilot does is not known until tested, so nothing relies on it:
+* a tap is used only where it cannot pass the target whether the car moves to the next multiple of 10, by 10, or by 1
+  (a first-stage press): down only with 10 km/h to spare, up only with 20 (so even a tap applied twice stays under
+  your set speed);
+* every tap must show in the car's set speed before anything else is pressed; one that does not show within 0.6 s
+  pauses all presses for 1 s and fast steps for 10 s;
+* a tap that moves the set speed the wrong way or by more than 10, or two that never show, turn Fast Steps off until
+  the next drive (1 km/h presses carry on);
+* the panda (the comma's safety chip, `volkswagen_meb.h`) now refuses rocker taps, like SET / RES, whenever openpilot
+  is not engaged. Installing the branch reflashes the panda.
+
+**Test it once before turning it on**: empty road, engaged at 60 km/h with SCC-L on, hands on. Watch the dash set
+speed when SCC-L lowers for the first bend: it should go 60 -> 50 in one step, then by 1; afterwards back up in one
+step when there is 20 km/h of room. If a tap does anything else (a gap change, a jump past the target), turn Fast
+Steps off and send the drive.
 
 **What it will not do.** Stop the car (20 km/h floor), brake harder than the ACC (the alert says so), or see a bend
 much beyond ~150 m at speed (keep SCC-Map on for that). Over 90 km/h only bends and stops are followed until highway

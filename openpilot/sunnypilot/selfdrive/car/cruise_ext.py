@@ -186,6 +186,8 @@ class VCruiseHelperSP:
       for b in CS.buttonEvents:
         if b.pressed and b.type.raw in (ButtonType.resumeCruise, ButtonType.setCruise):
           self.ceiling_last_enable_button = b.type.raw
+        elif b.pressed and b.type.raw in (ButtonType.accelCruise, ButtonType.decelCruise):
+          self.ceiling_memory_frames = 0  # the driver touched the speed while disengaged: theirs, not the memory
 
     if enabled and not self.ceiling_enabled_prev:
       self.ceiling_restore_pending = self.ceiling_memory_frames > 0 and self.ceiling_last_enable_button == ButtonType.resumeCruise

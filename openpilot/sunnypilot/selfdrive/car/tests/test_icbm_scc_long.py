@@ -80,13 +80,28 @@ class TestIcbmSccLong(OpenpilotTestCase):
     assert self.icbm.long_veto_event is None
     assert kph(self.icbm.limiter_target_ms(_cs(70), lp_long(50, event_id=8), False)) == 50
 
-  def test_gap_button_pauses_icbm(self):
-    lp = lp_long(50)
+  def test_resume_drops_the_slowdown_minus_does_not(self):
+    lp = lp_long(50, event_id=3)
     self.run_icbm(lp, n=FIRST_PRESS_FRAMES)
+    self.run_icbm(lp, buttons=press(ButtonType.resumeCruise))
+    assert self.icbm.long_veto_event == 3
+    icbm = IntelligentCruiseButtonManagement(self.CP, custom.CarParamsSP(pcmCruiseSpeed=False), params=_Params(True))
+    for i in range(FIRST_PRESS_FRAMES):
+      icbm.run(_cs(70, press(ButtonType.decelCruise) if i == 5 else ()), _cc(), lp, True)
+    assert icbm.long_veto_event is None  # the driver asking for less never cancels a slowdown
+
+  def test_no_veto_without_a_running_slowdown(self):
+    self.run_icbm(lp_long(None), buttons=press(ButtonType.accelCruise))
+    assert self.icbm.long_veto_event is None
+
+  def test_gap_button_pauses_only_fast_steps(self):
+    # its open menu can turn a rocker tap into a gap change; SET / RES lowering carries on (a bend never waits for it)
+    lp = lp_long(50, coarse=True)
+    assert self.run_icbm(lp, n=FIRST_PRESS_FRAMES) == SendButtonState.decreaseCoarse
     self.run_icbm(lp, buttons=press(ButtonType.gapAdjustCruise))
     self.run_icbm(lp, buttons=press(ButtonType.gapAdjustCruise, False))
-    assert self.run_icbm(lp, n=GAP_ADJUST_FRAMES - 10) == SendButtonState.none
-    assert self.run_icbm(lp, n=FIRST_PRESS_FRAMES + 20) == SendButtonState.decrease
+    assert self.run_icbm(lp, n=GAP_ADJUST_FRAMES - 10) == SendButtonState.decrease
+    assert self.run_icbm(lp, n=20) == SendButtonState.decreaseCoarse
 
   def test_rules_off_without_scc_long(self):
     lp = lp_long(None, available=False, vision_kph=50)
@@ -108,6 +123,12 @@ class TestIcbmSccLong(OpenpilotTestCase):
       icbm.run(_cs(70), _cc(), lp_long(50, coarse=True), True)
     assert icbm.cruise_button == SendButtonState.decrease
     assert self.run_icbm(lp_long(50, coarse=False), n=5) == SendButtonState.decrease
+
+  def test_a_raise_under_way_stops_on_a_stale_plan(self):
+    lp = lp_long(None)
+    assert self.run_icbm(lp, cluster_kph=50, n=FIRST_PRESS_FRAMES + 200) == SendButtonState.increase
+    assert self.run_icbm(lp, cluster_kph=50, plan_fresh=False) == SendButtonState.none
+    assert self.run_icbm(lp, cluster_kph=50, n=100, plan_fresh=False) == SendButtonState.none
 
   def test_no_raise_on_a_stale_plan(self):
     lp = lp_long(None)
@@ -167,3 +188,51 @@ class TestCeilingMemory(OpenpilotTestCase):
     self.step(60, press(ButtonType.decelCruise))
     self.step(50, press(ButtonType.decelCruise, False))
     assert self.step(50, n=CAR_SYNC_FRAMES + 10) == 50
+
+  def test_plus_or_minus_while_disengaged_forgets_it(self):
+    self.step(90, enabled=False, n=2)
+    self.step(90, n=3)
+    self.step(60, n=5)
+    self.step(60, enabled=False, n=10)
+    for t in (ButtonType.accelCruise, ButtonType.decelCruise):
+      self.step(60, press(t), enabled=False)
+      self.step(60, press(t, False), enabled=False)
+    self.step(60, press(ButtonType.resumeCruise), enabled=False)
+    self.step(60, press(ButtonType.resumeCruise, False), enabled=False)
+    assert self.step(60, n=CAR_SYNC_FRAMES + 10) == 60
+
+  def test_never_lowers_what_the_car_resumed(self):
+    # the remembered set speed only ever brings the ceiling back up
+    self.step(50, enabled=False, n=2)
+    self.step(50, n=3)
+    self.step(50, enabled=False, n=10)
+    self.step(70, press(ButtonType.resumeCruise), enabled=False)
+    self.step(70, press(ButtonType.resumeCruise, False), enabled=False)
+    assert self.step(70, n=CAR_SYNC_FRAMES + 10) == 70
+
+  def test_first_engagement_is_untouched(self):
+    self.step(80, enabled=False, n=5)
+    self.step(80, press(ButtonType.resumeCruise), enabled=False)
+    self.step(80, press(ButtonType.resumeCruise, False), enabled=False)
+    assert self.step(80, n=CAR_SYNC_FRAMES + 10) == 80
+    assert not self.helper.ceiling_restore_pending
+
+  def test_repeated_cancel_and_resume(self):
+    assert self.brake_and_resume() == 90
+    self.step(60, n=5)                        # lowered again for the next bend
+    self.step(60, enabled=False, n=10)        # braked again
+    self.step(60, press(ButtonType.resumeCruise), enabled=False)
+    self.step(60, press(ButtonType.resumeCruise, False), enabled=False)
+    assert self.step(60, n=CAR_SYNC_FRAMES + 10) == 90
+
+  def test_resume_then_set_uses_the_last_button(self):
+    self.step(90, enabled=False, n=2)
+    self.step(90, n=3)
+    self.step(60, n=5)
+    self.step(60, enabled=False, n=10)
+    self.step(60, press(ButtonType.resumeCruise), enabled=False)  # RES while the ACC cannot engage yet
+    self.step(60, press(ButtonType.resumeCruise, False), enabled=False)
+    self.step(55, press(ButtonType.setCruise), enabled=False)     # then SET at the current speed
+    self.step(55, press(ButtonType.setCruise, False), enabled=False)
+    assert self.step(55, n=CAR_SYNC_FRAMES + 10) == 55
+

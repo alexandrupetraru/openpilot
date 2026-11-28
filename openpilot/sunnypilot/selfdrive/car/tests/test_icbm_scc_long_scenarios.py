@@ -154,15 +154,31 @@ class TestSccLongClosedLoop(OpenpilotTestCase):
     loop.drive(until_s=290.)
     assert loop.car.presses == downs and loop.car.set_kph == 70 and low < 70
 
-  def test_gap_button_pauses_lowering(self):
+  def test_gap_button_never_holds_up_a_slowdown(self):
     road = bend(300., 70., 44.)
-    loop = Loop(60, 60, road)
+    loop = Loop(60, 60, road, coarse=True)
     loop.drive(until_s=200.)
     loop.step(buttons=[ButtonEvent(type=ButtonType.gapAdjustCruise, pressed=True)])
     loop.step(buttons=[ButtonEvent(type=ButtonType.gapAdjustCruise, pressed=False)])
-    before = loop.car.presses
+    before, coarse_before = loop.car.presses, loop.car.coarse_presses
     loop.drive(2.8)
-    assert loop.car.presses == before
+    assert loop.car.presses > before and loop.car.coarse_presses == coarse_before  # 1 km/h presses only
+
+  def test_jetlink_hand_back_on_the_way_into_a_bend_still_slows(self):
+    # the model's history resets (a swap or hand-back): its own slowdowns freeze, the bend's curvature still slows
+    road = bend(300., 70., 44.)
+    loop = Loop(60, 60, road)
+    loop.drive(until_s=150.)
+    big = [True]
+    orig = loop.scc.update
+
+    def update(inp):
+      inp.big = big[0]
+      orig(inp)
+    loop.scc.update = update
+    loop.drive(until_s=370.)
+    assert loop.peak_lat < 2.4 + 0.8, loop.peak_lat
+    assert not loop.scc.trusted or loop.scc.trusted_frames > 0
 
   def test_fast_steps_lower_faster(self):
     times = {}

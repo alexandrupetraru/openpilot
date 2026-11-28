@@ -95,7 +95,7 @@ ACC_GAP_BASE_KPH = 4.      # set speed this far under vEgo only coasts; PROVISIO
 ACC_GAP_KPH_PER_MS2 = 12.  # each further m/s^2 of braking needs this much more gap; PROVISIONAL
 ACC_DECEL_CAP = 1.5        # m/s^2 the stock ACC gives for a lowered set speed; PROVISIONAL
 PRESS_RATE_KPH = 5.        # km/h per s: one 1 km/h press per 0.2 s
-PRESS_RATE_COARSE_KPH = 25.  # km/h per s with 10 km/h steps (taps and the 1 km/h landing)
+PRESS_RATE_COARSE_KPH = 15.  # km/h per s with 10 km/h steps: taps confirmed one by one, the last 10 km/h by 1 km/h
 A_START = 0.3              # m/s^2: a term acts once its point needs this
 
 # --- output ------------------------------------------------------------------------------------------------------------

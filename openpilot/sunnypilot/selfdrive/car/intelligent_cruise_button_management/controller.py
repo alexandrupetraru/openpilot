@@ -37,8 +37,9 @@ RESTORE_DELAY_FRAMES = int(1.5 / DT_CTRL)
 # under a target it had already been allowed to follow (logged: a quarter of every pick-up spent waiting).
 RESTORE_DROP_TOLERANCE = 2
 
-# SCC-L only (longitudinalPlanSP.smartCruiseControl.longControl.available): pause after the distance button, whose
-# open menu can turn a rocker tap into a gap change
+# SCC-L only (longitudinalPlanSP.smartCruiseControl.longControl.available): no 10 km/h rocker steps for this long
+# after the distance button, whose open menu can turn a rocker tap into a gap change. SET / RES presses carry on as
+# ICBM always has, so a slowdown is never held up by it.
 GAP_ADJUST_FRAMES = int(3.0 / DT_CTRL)
 # SCC-L only: never raise on a plan older than this (plannerd publishes at 20 Hz)
 PLAN_STALE_FRAMES = int(0.5 / DT_CTRL)
@@ -119,8 +120,8 @@ class IntelligentCruiseButtonManagement:
     button pauses ICBM for GAP_ADJUST_FRAMES."""
     long = LP_SP.smartCruiseControl.longControl
     self.long_available = bool(long.available)
-    self.long_coarse = self.long_available and bool(long.coarseSteps) and self.is_metric and self.CP.brand == "volkswagen"
     if not self.long_available:
+      self.long_coarse = False
       self.long_veto_event = None
       self.gap_adjust_frames = 0
       return
@@ -133,6 +134,7 @@ class IntelligentCruiseButtonManagement:
         self.long_veto_event = long.eventId
     if self.gap_adjust_frames > 0 and not any(b.type == ButtonType.gapAdjustCruise for b in CS.buttonEvents):
       self.gap_adjust_frames -= 1
+    self.long_coarse = bool(long.coarseSteps) and self.is_metric and self.CP.brand == "volkswagen" and self.gap_adjust_frames == 0
 
   @property
   def restore_allowed(self) -> bool:
@@ -196,7 +198,8 @@ class IntelligentCruiseButtonManagement:
 
         # ACCELERATING
         elif self.state == State.increasing:
-          if self.v_target <= self.v_cruise_cluster or self.raise_hold:
+          # a raise under way stops for a Jetlink hold, and (SCC-L) on a plan that stopped arriving
+          if self.v_target <= self.v_cruise_cluster or self.raise_hold or (self.long_available and not self.plan_fresh):
             self.state = State.holding
 
         # DECELERATING
@@ -227,7 +230,7 @@ class IntelligentCruiseButtonManagement:
 
     moving = CS.vEgo >= STANDSTILL_SPEED and not CS.cruiseState.standstill
 
-    self.is_ready = ready and moving and not button_pressed and self.driver_adjust_frames == 0 and self.gap_adjust_frames == 0
+    self.is_ready = ready and moving and not button_pressed and self.driver_adjust_frames == 0
 
   def run(self, CS: car.CarState, CC: car.CarControl, LP_SP: custom.LongitudinalPlanSP, is_metric: bool, force_decel: bool = False,
           hold_raise: bool = False, plan_fresh: bool = True) -> None:
