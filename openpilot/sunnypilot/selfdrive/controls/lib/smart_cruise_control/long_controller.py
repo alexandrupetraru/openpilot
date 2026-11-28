@@ -65,6 +65,8 @@ T_MAX_BIG = 6.0   # s, on the big model (Jetlink): its 3-4 s reads like the smal
 T_MAX_CURVE = 10.  # s: bends and stops over the whole plan, or a 70 -> 36 km/h bend is first seen needing 2.9 m/s^2.
                    # Far curvature reads low (zoompilot), which slows less, never more.
 V_KAPPA_MIN = 5.0  # m/s: curvature = yaw rate / plan speed, never divided by a plan that has nearly stopped
+ANCHOR_MAX = 3.0   # m/s the plan is shifted at most to the measured speed: the model's speed bias is ~2 km/h; a plan
+                   # far off the car's speed is not shifted into something else (a stop into a slowdown)
 
 # --- model term --------------------------------------------------------------------------------------------------------
 MIN_DROP_KPH = 5.        # a planned drop smaller than this is the model's cruise drift, never acted on
@@ -119,6 +121,12 @@ SLOW_DOWN_PERSIST_S = 0.3
 CURVE_AHEAD_KPH = 20.      # after engaging: set speed this far over a bend's target
 CURVE_AHEAD_WINDOW_S = 3.
 VETO_MARGIN = 10.          # m past the vetoed point before the driver's veto lifts
+EVENT_JUMP_M = 30.         # the binding point jumping this far ahead of where it was is the next bend: a new event
+COARSE_MIN_EVENT_S = 1.0   # 10 km/h steps only once a slowdown has held this long (a short glitch never gets one)
+OPEN_DECEL = 0.3           # m/s^2 the plan still slows at its last point: a slowdown whose end is not in view
+TOO_TIGHT_MARGIN = 0.8     # m/s^2 over the profile's limit, at the lowest speed the ACC reaches: the driver must brake
+A_TARGET_MIN = -3.5        # m/s^2: what is published as aTarget stays in the planner's range
+REQUIRED_DECEL_MAX = 10.
 
 
 def frames(seconds: float) -> int:
@@ -229,10 +237,12 @@ class Candidate:
   dist: float        # m to the point
   near: bool = True  # inside the camera's near field
   drop: float = 0.   # m/s the car would be over the target there
+  left: bool = False  # a bend to the left (for the blinker)
 
 
 def read_plan(inp: LongInputs):
-  """(distance, anchored speed, curvature, near, t) per plan point ahead, or [] for a plan it cannot read."""
+  """(distance, anchored speed, curvature, near, t, left, plan speed) per plan point ahead, or [] for a plan it cannot
+  read."""
   try:
     n = min(len(inp.t), len(inp.x), len(inp.v), len(inp.rate_z))
     t = np.asarray(inp.t[:n], dtype=float)
@@ -244,9 +254,9 @@ def read_plan(inp: LongInputs):
   if n == 0 or not (np.isfinite(t).all() and np.isfinite(x).all() and np.isfinite(v).all() and np.isfinite(r).all()):
     return []
   near_t = NEAR_T_BIG if inp.big else NEAR_T
-  anchored = inp.v_ego + (v - v[0])
+  anchored = v + float(np.clip(inp.v_ego - v[0], -ANCHOR_MAX, ANCHOR_MAX))
   kappa = np.abs(r) / np.maximum(v, V_KAPPA_MIN)
-  return [(float(x[i]), float(anchored[i]), float(kappa[i]), bool(t[i] <= near_t), float(t[i]))
+  return [(float(x[i]), float(anchored[i]), float(kappa[i]), bool(t[i] <= near_t), float(t[i]), bool(r[i] > 0.), float(v[i]))
           for i in range(n) if 0. < t[i] <= T_MAX_CURVE]
 
 
@@ -282,13 +292,14 @@ def binding(points, inp: LongInputs, lag: float, min_drop: float = 0., project: 
   """The point that needs the hardest braking among (dist, target, near) points the car would be at least min_drop
   over: at its speed now, or (project) at the speed it will have reached there."""
   best = None
-  for dist, target, near in points:
+  for pt in points:
+    dist, target, near = pt[:3]
     v_ref = max(inp.v_ego, projected(inp, dist)) if project else inp.v_ego
     if v_ref - target < max(min_drop, 1e-3):
       continue
     a = required_decel(v_ref, target, dist, lag)
     if best is None or a > best.a_req:
-      best = Candidate(target, a, dist, near, v_ref - target)
+      best = Candidate(target, a, dist, near, v_ref - target, pt[3] if len(pt) > 3 else False)
   return best
 
 
@@ -296,13 +307,14 @@ def envelope(points, inp: LongInputs, lag: float) -> tuple[float, Candidate | No
   """The lowest set speed any point asks for now: max(its target, vEgo - gap(what it needs)), and that point.
   A point already at or over vEgo asks for its own target, so a bend being driven keeps its speed."""
   best, best_cand = V_CRUISE_UNSET, None
-  for dist, target, near in points:
+  for pt in points:
+    dist, target, near = pt[:3]
     if target >= inp.ceiling:
       continue
     a = required_decel(inp.v_ego, target, dist, lag)
     want = max(landing(inp.v_ego, target), inp.v_ego - acc_gap(a))
     if want < best:
-      best, best_cand = want, Candidate(target, a, dist, near)
+      best, best_cand = want, Candidate(target, a, dist, near, max(0., inp.v_ego - target), pt[3] if len(pt) > 3 else False)
   return best, best_cand
 
 
@@ -425,6 +437,10 @@ class SmartCruiseControlLong:
     self.veto_remaining = 0.   # m still to drive past a point the driver overrode
     self.was_active = False
     self.event_id = 0
+    self.event_reason = LongReason.none
+    self.event_dist = None
+    self.event_frames = 0
+    self.plan_consistent = True
 
     # published
     self.state = LongState.disabled
@@ -477,7 +493,6 @@ class SmartCruiseControlLong:
 
   def update(self, inp: LongInputs) -> None:
     self._update_trust(inp)
-    self.coarse_steps = inp.coarse_steps
     self.profile = prof = profile_for(inp.personality)
     self.profile_raw = next(k for k, v in PROFILES.items() if v is prof)
     self.enabled = inp.long_enabled
@@ -492,74 +507,94 @@ class SmartCruiseControlLong:
 
     points = read_plan(inp)
     lag = l_eff(inp, prof)
-    self.max_pred_lat_accel = max((k * v ** 2 for _, v, k, _, _ in points), default=0.)
+    self.max_pred_lat_accel = max((p[2] * p[1] ** 2 for p in points), default=0.)
+    # the driver's veto on the model's own slowdown counts down with every metre driven, on the pedal or not
+    self.veto_remaining = max(0., self.veto_remaining - inp.v_ego * DT_MDL)
 
-    # the driver on the accelerator drops the event until its point has passed
+    # the driver on the accelerator: nothing is pressed against the pedal. The model's own slowdown (the one most
+    # likely to be a phantom) stays dropped until its point has passed; bends and stops are looked at afresh as soon as
+    # the pedal is let go, so a touch never switches the safety net off
     if inp.long_override:
-      dists = [t.candidate.dist for t in self.terms if t.active and t.candidate is not None]
-      self.veto_remaining = max([self.veto_remaining] + [d + VETO_MARGIN for d in dists])
+      if self.model.active and self.model.candidate is not None:
+        self.veto_remaining = max(self.veto_remaining, self.model.candidate.dist + VETO_MARGIN)
       self.reset()
       self._publish(inp, None, LongState.overriding, lane_change)
       return
-    if self.veto_remaining > 0.:
-      self.veto_remaining = max(0., self.veto_remaining - inp.v_ego * DT_MDL)
 
-    # nothing new starts under the ACC's lowest set speed or while the driver's veto runs; what runs carries on
-    may_start = inp.v_ego >= MIN_V and self.veto_remaining <= 0.
+    may_start = inp.v_ego >= MIN_V  # nothing new starts under the ACC's lowest set speed; what runs carries on
     trusted = self.trusted and bool(points)
+    # a plan whose own first speed is far off the car's (the model wrong about how fast the car goes) never drives the
+    # model's slowdown or a stop's lowering; bends (the safety net) and the stop chime still work
+    try:
+      plan_v0 = float(inp.v[0])
+    except (IndexError, TypeError, ValueError):
+      plan_v0 = math.nan
+    consistent = math.isfinite(plan_v0) and abs(inp.v_ego - plan_v0) <= ANCHOR_MAX
+    self.plan_consistent = consistent
 
     # curve: a bend's speed at the lateral limit, the safety net (trusted or not)
     curve_pts = []
-    for dist, _, kappa, near, _ in points:
+    for dist, _, kappa, near, _, left, _ in points:
       if kappa <= 1e-4:
         continue
       vc = math.sqrt(a_lat_limit(inp.v_ego, prof) / kappa)
-      curve_pts.append((dist, math.sqrt(a_lat_limit(vc, prof) / kappa), near))
-    curve_start = binding(curve_pts, inp, lag, project=True)
+      curve_pts.append((dist, math.sqrt(a_lat_limit(vc, prof) / kappa), near, left, kappa))
+    # a start only on a point that really needs slowing for: a gentle bend being driven never hides a sharp one ahead
+    curve_start = binding(curve_pts, inp, lag, min_drop=prof.min_drop_kph * KPH, project=True)
     curve_demand, curve_cand = envelope(curve_pts, inp, lag)
-    curve_onset = onset_distance([(d, v) for d, v, _ in curve_pts], inp.v_ego - prof.min_drop_kph * KPH)
+    curve_onset = onset_distance([(pt[0], pt[1]) for pt in curve_pts], inp.v_ego - prof.min_drop_kph * KPH)
     v_curve = self.curve.update(curve_start, curve_onset, curve_demand, curve_cand, inp.v_ego, may_start, prof)
 
     # stop: the model plans to stop with no car ahead
-    stop_pt = onset_distance([(d, v) for d, v, _, _, _ in points], STOP_PLAN_KPH * KPH)
+    # a stop on the plan's own speeds too: shifting the plan to the measured speed never turns a stop into a slowdown
+    stop_pt = onset_distance([(p[0], min(p[1], p[6])) for p in points], STOP_PLAN_KPH * KPH)
     if stop_pt is None and inp.should_stop and points:
       stop_pt = points[0][0]
     lead_close = inp.lead and inp.lead_d < STOP_LEAD_DIST
     stop_seen = trusted and stop_pt is not None and not lead_close
     self.stop_frames = self.stop_frames + 1 if stop_seen else 0
-    self.stop_ahead = self.stop_frames >= frames(STOP_PERSIST_S)
     stop_cand, stop_demand = None, V_CRUISE_UNSET
-    if stop_seen and inp.v_ego < STOP_LOWER_MAX_KPH * KPH:
+    if stop_seen and consistent and inp.v_ego < STOP_LOWER_MAX_KPH * KPH:
       target = prof.stop_target_kph * KPH
       v_ref = max(inp.v_ego, projected(inp, stop_pt))
       stop_cand = Candidate(target, required_decel(v_ref, target, stop_pt, lag), stop_pt, True, v_ref - target)
       stop_demand = max(landing(inp.v_ego, target), inp.v_ego - acc_gap(stop_cand.a_req))
-    v_stop = self.stop.update(stop_cand, stop_pt, stop_demand, stop_cand, inp.v_ego, may_start, prof)
+    if self.stop.active and not trusted:
+      v_stop = self._hold_frozen(self.stop)  # a Jetlink swap or hand-back: the stop ahead is not forgotten
+    else:
+      v_stop = self.stop.update(stop_cand, stop_pt, stop_demand, stop_cand, inp.v_ego, may_start, prof)
+    self.stop_ahead = self.stop_frames >= frames(STOP_PERSIST_S) or (self.stop.active and not trusted)
 
     # model: the plan's own speed; behind a lead never under the lead's speed + margin
     self.lead_floor = self._lead_floor(inp)
     floor = self.lead_floor
-    if stop_seen:
+    # at speed a slowdown whose end is not in view yet may be a stop, which over STOP_LOWER_MAX_KPH only chimes
+    open_ended = len(points) >= 2 and points[-1][1] < inp.v_ego - prof.min_drop_kph * KPH and \
+      (points[-1][1] - points[-2][1]) / max(points[-1][4] - points[-2][4], 0.05) <= -OPEN_DECEL
+    at_speed = inp.v_ego >= STOP_LOWER_MAX_KPH * KPH
+    if stop_seen or (open_ended and at_speed):
       # a planned stop is the stop term's alone (owner choice): to the profile's stop target under STOP_LOWER_MAX_KPH,
       # a chime only above it, so the model term never takes the set speed lower for it, nor lowers at speed for it
-      floor = max(floor, prof.stop_target_kph * KPH if inp.v_ego < STOP_LOWER_MAX_KPH * KPH else inp.v_ego)
-    if self.model.active:
-      corroborated = self.curve.active or self.stop.active
-      if not corroborated:
-        floor = max(floor, self.model.v_start - MODEL_DEPTH_KPH * KPH)
+      floor = max(floor, inp.v_ego if at_speed else prof.stop_target_kph * KPH)
+    corroborated = self.curve.active or self.stop.active
+    if not corroborated:
+      # at most MODEL_DEPTH_KPH under the speed it started at, from its first frame
+      floor = max(floor, (self.model.v_start if self.model.active else inp.v_ego) - MODEL_DEPTH_KPH * KPH)
     t_max = T_MAX_BIG if inp.big else T_MAX
     plan_decel = MODEL_CONTINUE_DECEL if self.model.active else MODEL_PLAN_DECEL
-    model_all = [(d, max(v, floor), near, t) for d, v, _, near, t in points if t <= t_max]
+    model_all = [(p[0], max(p[1], floor), p[3], p[4]) for p in points if p[4] <= t_max]
     model_pts = [(d, v, near) for d, v, near, t in model_all if (inp.v_ego - v) / max(t, 0.5) >= plan_decel]
-    self.suppressed = not trusted or lane_change or inp.v_ego > MODEL_MAX_KPH * KPH or not may_start
+    self.suppressed = not (trusted and consistent) or lane_change or inp.v_ego > MODEL_MAX_KPH * KPH or \
+      not may_start or self.veto_remaining > 0.
     if self.model.active and not trusted:
-      # an untrusted model (a Jetlink swap or hand-back) freezes the model term: no release, no lowering
-      v_model = self.model.output
+      v_model = self._hold_frozen(self.model)  # an untrusted model (a Jetlink swap or hand-back): no release, no lowering
     else:
-      model_start = binding(model_pts, inp, lag) if trusted else None
+      model_start = binding(model_pts, inp, lag, min_drop=prof.min_drop_kph * KPH) if (trusted and consistent) else None
       model_demand, model_cand = self._model_demand(model_pts, model_all, inp, lag)
       model_onset = onset_distance([(d, v) for d, v, _, _ in model_all], inp.v_ego - prof.min_drop_kph * KPH)
       v_model = self.model.update(model_start, model_onset, model_demand, model_cand, inp.v_ego, not self.suppressed, prof)
+      if self.model.active and not corroborated:
+        self.model.output = v_model = max(v_model, floor)  # landing never takes it under its cap
     self.v_model, self.v_curve = v_model, v_curve
 
     outputs = {LongReason.model: v_model, LongReason.curve: v_curve, LongReason.stop: v_stop}
@@ -569,26 +604,40 @@ class SmartCruiseControlLong:
     cand = binding_term.candidate if out < V_CRUISE_UNSET else None
     self.reason = reason if out < V_CRUISE_UNSET else LongReason.none
 
-    # alerts: the road needs more braking than the stock ACC gives
-    hard = [t.candidate for t in self.terms if t.active and t.candidate is not None]
-    if curve_start is not None:
-      hard.append(curve_start)
+    # alerts: the road needs more braking than the stock ACC gives, from this frame's points only
+    hard = [c for c in (self.curve.candidate if self.curve.active else None, self.stop.candidate if self.stop.active else None,
+                        self.model.candidate if self.model.active else None, curve_start) if c is not None]
     hardest = max(hard, key=lambda c: c.a_req, default=None)
     needs = hardest is not None and hardest.a_req > ACC_DECEL_CAP + SLOW_DOWN_MARGIN and \
             inp.v_ego - hardest.target >= SLOW_DOWN_DROP_KPH * KPH
-    # a bend tighter than the ACC can slow for at all: its lowest set speed plus the band it only coasts in (a hairpin);
-    # not with the blinker on, a turn the driver is already braking for
-    too_tight = curve_start is not None and curve_start.target < MIN_V + ACC_GAP_BASE_KPH * KPH and \
-      curve_start.drop >= SLOW_DOWN_DROP_KPH * KPH and not (inp.left_blinker or inp.right_blinker)
-    # a turn (blinker under LANE_CHANGE_SPEED_KPH) is the driver's to brake for: no alert for it
-    turning = (inp.left_blinker or inp.right_blinker) and inp.v_ego < LANE_CHANGE_SPEED_KPH * KPH
-    needs = (needs or too_tight) and not turning
-    self.slow_down_frames = self.slow_down_frames + 1 if needs else 0
+    # a bend tighter than the ACC can slow for at all: even at its lowest speed (its 20 km/h floor plus the band it
+    # only coasts in) the car would be over the profile's limit there
+    v_floor = MIN_V + ACC_GAP_BASE_KPH * KPH
+    tight = [pt for pt in curve_pts if inp.v_ego > pt[1] + 2. * KPH and
+             v_floor ** 2 * pt[4] > a_lat_limit(v_floor, prof) + TOO_TIGHT_MARGIN]
+    too_tight = bool(tight)
+    # a turn the driver signals, under LANE_CHANGE_SPEED_KPH, on the blinker's side, is theirs to brake for
+    def signalled(c_left: bool) -> bool:
+      return inp.v_ego < LANE_CHANGE_SPEED_KPH * KPH and ((inp.left_blinker and c_left) or (inp.right_blinker and not c_left))
+    if needs and hardest is not None and signalled(hardest.left):
+      needs = False
+    if too_tight and all(signalled(pt[3]) for pt in tight):
+      too_tight = False
+    self.slow_down_frames = self.slow_down_frames + 1 if (needs or too_tight) else 0
     self.slow_down = self.slow_down_frames >= frames(SLOW_DOWN_PERSIST_S)
     self.curve_ahead = (curve_start is not None and self.engaged_frames <= frames(CURVE_AHEAD_WINDOW_S) and
                         inp.cluster - curve_start.target >= CURVE_AHEAD_KPH * KPH)
 
-    self._publish(inp, cand, LongState.lowering if out < V_CRUISE_UNSET else LongState.enabled, lane_change, out)
+    self._publish(inp, cand, LongState.lowering if out < V_CRUISE_UNSET else LongState.enabled, lane_change, out, reason)
+
+  def _hold_frozen(self, term: Term) -> float:
+    """A running slowdown on an untrusted model: held as it is, never longer than MODEL_HOLD_MAX_S."""
+    term.active_frames += 1
+    term.candidate = None
+    if term.active_frames >= frames(MODEL_HOLD_MAX_S):
+      term.reset()
+      return V_CRUISE_UNSET
+    return term.output
 
   def _model_demand(self, points, plan, inp: LongInputs, lag: float) -> tuple[float, Candidate | None]:
     """While a model slowdown runs: follow the plan down while it still drops; hold the speed the car has reached while
@@ -605,26 +654,48 @@ class SmartCruiseControlLong:
     rising = max((v for _, v, _, _ in plan), default=0.)
     if rising >= inp.v_ego + RELEASE_KPH * KPH:
       return V_CRUISE_UNSET, None
-    return max(model.output, inp.v_ego), model.candidate
+    return max(model.output, inp.v_ego), None  # holding: no point of this frame to alert or veto on
 
-  def _publish(self, inp: LongInputs, cand: Candidate | None, state, lane_change: bool, out: float = V_CRUISE_UNSET) -> None:
+  def _publish(self, inp: LongInputs, cand: Candidate | None, state, lane_change: bool, out: float = V_CRUISE_UNSET,
+               reason=LongReason.none) -> None:
     self.state = state
     self.active = out < V_CRUISE_UNSET
-    if self.active and not self.was_active:
+    # a new event: the slowdown starts, another term takes over as it starts, or the binding point jumps ahead (the
+    # next bend). The driver's + / RES drops one event, so it must never cover the next bend
+    new_event = self.active and not self.was_active
+    if self.active and not new_event:
+      started = {LongReason.model: self.model, LongReason.curve: self.curve, LongReason.stop: self.stop}[reason].active_frames == 0
+      jumped = cand is not None and self.event_dist is not None and \
+        cand.dist > self.event_dist - inp.v_ego * DT_MDL + EVENT_JUMP_M
+      new_event = (reason != self.event_reason and started) or jumped
+    if new_event:
       self.event_id = (self.event_id + 1) % (2 ** 32)
+      self.event_frames = 0
+      self.event_reason = reason
+    elif self.active:
+      self.event_frames += 1
+    if cand is not None:
+      self.event_dist = cand.dist
+    elif not self.active:
+      self.event_dist = None
     self.was_active = self.active
     if not self.active:
       self.reason = LongReason.none
+      self.event_reason = LongReason.none
     if state in (LongState.disabled, LongState.overriding):
       self.v_model = self.v_curve = V_CRUISE_UNSET
       self.stop_ahead = self.slow_down = self.curve_ahead = False
       self.lead_floor = 0.
       self.suppressed = lane_change
+    # 10 km/h steps only for a slowdown that has held and is still seen on this frame's plan (a short glitch, or a
+    # slowdown being held after its point went, never gets one), and for raising back up
+    self.coarse_steps = inp.coarse_steps and (not self.active or (self.event_frames >= frames(COARSE_MIN_EVENT_S) and
+                                                                  cand is not None))
     # whole km/h, floored at the ACC's lowest set speed
     self.output_v_target = max(math.floor(out / KPH + 1e-6) * KPH, MIN_V) if self.active else V_CRUISE_UNSET
-    self.required_decel = cand.a_req if cand is not None else 0.
+    self.required_decel = min(cand.a_req, REQUIRED_DECEL_MAX) if cand is not None else 0.
     self.target_distance = cand.dist if cand is not None else 0.
-    self.output_a_target = -self.required_decel if self.active else inp.a_ego
+    self.output_a_target = max(-self.required_decel, A_TARGET_MIN) if self.active else inp.a_ego
 
   def add_events(self, events_sp) -> None:
     from openpilot.sunnypilot.selfdrive.selfdrived.events import EventNameSP  # avoid a cycle at import

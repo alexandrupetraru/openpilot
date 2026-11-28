@@ -665,6 +665,11 @@
                           "type": "param",
                           "key": "SmartCruiseControlLong",
                           "equals": true
+                        },
+                        {
+                          "type": "param",
+                          "key": "IcbmHoldSetSpeed",
+                          "equals": true
                         }
                       ]
                     }
@@ -1031,9 +1036,19 @@
                 {
                   "type": "not",
                   "condition": {
-                    "type": "param",
-                    "key": "SmartCruiseControlLong",
-                    "equals": true
+                    "type": "all",
+                    "conditions": [
+                      {
+                        "type": "param",
+                        "key": "SmartCruiseControlLong",
+                        "equals": true
+                      },
+                      {
+                        "type": "param",
+                        "key": "IcbmHoldSetSpeed",
+                        "equals": true
+                      }
+                    ]
                   }
                 }
               ]
@@ -1100,9 +1115,19 @@
                   "equals": true
                 },
                 {
-                  "type": "param",
-                  "key": "IcbmHoldSetSpeed",
-                  "equals": true
+                  "type": "any",
+                  "conditions": [
+                    {
+                      "type": "param",
+                      "key": "IcbmHoldSetSpeed",
+                      "equals": true
+                    },
+                    {
+                      "type": "param",
+                      "key": "SmartCruiseControlLong",
+                      "equals": true
+                    }
+                  ]
                 }
               ]
             },

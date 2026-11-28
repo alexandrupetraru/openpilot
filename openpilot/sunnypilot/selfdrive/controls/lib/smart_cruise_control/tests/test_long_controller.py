@@ -180,20 +180,42 @@ class TestSccLong(OpenpilotTestCase):
     d.run(frames(15.), curvature=bend(150., 80., 44.))
     assert d.lowest_kph is not None
 
-  def test_accelerator_drops_the_event_until_its_point_has_passed(self):
+  def test_accelerator_never_switches_the_bend_safety_net_off(self):
+    # review finding: a touch of the accelerator dropped a bend's slowdown until its point had passed (an R 60 m bend
+    # then entered at 80 km/h). Nothing is pressed while on the pedal; the bend is looked at afresh once it is let go
     d = Drive(60)
     road = bend(200., 40., 40.)
     d.run(frames(4.), curvature=road)
     assert d.c.active
     d.run(frames(0.5), curvature=road, long_override=True)
     assert not d.c.active and d.c.state == LongState.overriding
-    while d.s < 200.:
-      d.run(1, curvature=road)
-      assert not d.c.active
-    d.run(frames(10.))
-    road2 = bend(d.s + 150., 40., 40.)
-    d.run(frames(8.), curvature=road2)
-    assert d.c.active  # the next bend is followed again
+    d.run(frames(0.6), curvature=road)
+    assert d.c.active and d.c.reason == LongReason.curve and d.s < 200.
+
+  def test_accelerator_drops_the_models_own_slowdown_until_its_point_has_passed(self):
+    v = 60 * KPH
+    d = Drive(60)
+    point = 40.  # where the plan's slowdown begins on the road
+    plan = lambda: slowing(v, max(0., (point - d.s) / v), 40 * KPH, 1.2)  # noqa: E731
+    for _ in range(frames(1.5)):
+      d.run(1, v_at=plan())
+    assert d.c.active and d.c.reason == LongReason.model
+    d.run(frames(0.5), v_at=plan(), long_override=True)
+    while d.s < point:
+      d.run(1, v_at=plan())
+      assert not (d.c.active and d.c.reason == LongReason.model)
+
+  def test_the_veto_counts_down_while_the_pedal_is_held(self):
+    # review finding: held through bend A, the veto ran on after release and bend B was never slowed for
+    v = 60 * KPH
+    d = Drive(60)
+    for _ in range(frames(1.5)):
+      d.run(1, v_at=slowing(v, max(0., 1. - d.s / v), 40 * KPH, 1.2))
+    veto0 = None
+    for _ in range(frames(6.)):
+      d.run(1, v_at=lambda t: v, long_override=True)
+      veto0 = d.c.veto_remaining if veto0 is None else veto0
+    assert d.c.veto_remaining <= max(0., veto0 - 0.9 * v * 6.), (veto0, d.c.veto_remaining)
 
   def test_never_under_the_acc_floor(self):
     d = Drive(40)
@@ -417,9 +439,16 @@ class TestSccLongLandingAndProjection(OpenpilotTestCase):
       d.run(1, curvature=bend(150., 30., 12.))  # a hairpin: under 20 km/h + the coast band
       alerted |= d.c.slow_down
     assert alerted
-    # a turn at a junction with the blinker on: the driver is braking for it, no alert
+    # a turn at a junction signalled on its side (the bend here turns left): the driver is braking for it, no alert
     d = Drive(30)
     for _ in range(frames(6.)):
-      d.run(1, curvature=bend(60., 20., 10.), right_blinker=True)
+      d.run(1, curvature=bend(60., 20., 10.), left_blinker=True)
       assert not d.c.slow_down
+    # the blinker on the other side is not this bend: alerted
+    d = Drive(30)
+    alerted = False
+    for _ in range(frames(6.)):
+      d.run(1, curvature=bend(60., 20., 10.), right_blinker=True)
+      alerted |= d.c.slow_down
+    assert alerted
 

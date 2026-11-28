@@ -187,7 +187,8 @@ class TogglesLayout(Widget):
         self._toggles["ExperimentalMode"].action_item.set_enabled(False)
         self._toggles["ExperimentalMode"].action_item.set_state(False)
         # SCC-L (stock ACC + ICBM) gives the Driving Personality something to tune: how it slows and picks up
-        scc_l_on = ui_state.has_icbm and self._params.get_bool("SmartCruiseControlLong")
+        scc_l_on = ui_state.has_icbm and self._params.get_bool("SmartCruiseControlLong") and \
+          bool(self._params.get("IcbmHoldSetSpeed", return_default=True))
         self._long_personality_setting.action_item.set_enabled(scc_l_on)
         self._long_personality_setting.set_description(
           lambda on=scc_l_on: tr(DESCRIPTIONS["LongitudinalPersonalitySccL" if on else "LongitudinalPersonality"]))

@@ -83,6 +83,7 @@ class IntelligentCruiseButtonManagement:
     self.gap_adjust_frames = 0
     self.plan_fresh = True
     self.restore_delay_frames = RESTORE_DELAY_FRAMES  # SCC-L: the Driving Personality's
+    self.overriding = False
     self.read_params()
 
     self.v_target = 0
@@ -168,7 +169,9 @@ class IntelligentCruiseButtonManagement:
     with the target, it holds its count, so the next step of a rising target is followed without a new wait."""
     dropped = self.v_target <= self.v_target_peak - RESTORE_DROP_TOLERANCE
     self.v_target_peak = self.v_target if dropped else max(self.v_target_peak, self.v_target)
-    if dropped or self.v_target < self.v_cruise_cluster:
+    # SCC-L: never counting toward a raise while the driver is on the accelerator (the slowdown is looked at again
+    # when they let go, and must not find the set speed already on its way back up)
+    if dropped or self.v_target < self.v_cruise_cluster or (self.long_available and self.overriding):
       self.raise_frames = 0
     elif self.v_target > self.v_cruise_cluster:
       self.raise_frames += 1
@@ -243,6 +246,7 @@ class IntelligentCruiseButtonManagement:
     self.is_metric = is_metric
     self.raise_hold = hold_raise
     self.plan_fresh = plan_fresh
+    self.overriding = bool(CC.cruiseControl.override)
     self.update_long(CS, LP_SP)
 
     self.update_calculations(CS, LP_SP, force_decel)

@@ -60,7 +60,7 @@ class VCruiseHelper(VCruiseHelperSP):
 
     _enabled = self.update_enabled_state(CS, enabled)
     if self.icbm_active:
-      self.update_ceiling_memory(CS, _enabled and CS.cruiseState.available)
+      self.update_ceiling_memory(CS, _enabled and CS.cruiseState.available)  # the main switch is read inside
 
     if CS.cruiseState.available:
       if not self.CP.pcmCruise or (not self.CP_SP.pcmCruiseSpeed and _enabled):

@@ -55,6 +55,9 @@ sections:
         - type: param
           key: SmartCruiseControlLong
           equals: true
+        - type: param
+          key: IcbmHoldSetSpeed
+          equals: true
   - key: IntelligentCruiseButtonManagement
     widget: toggle
     title: Intelligent Cruise Button Management (ICBM) (Alpha)
@@ -259,9 +262,14 @@ sections:
         equals: true
     - type: not
       condition:
-        type: param
-        key: SmartCruiseControlLong
-        equals: true
+        type: all
+        conditions:
+        - type: param
+          key: SmartCruiseControlLong
+          equals: true
+        - type: param
+          key: IcbmHoldSetSpeed
+          equals: true
   - key: SmartCruiseControlMap
     widget: toggle
     title: Map
@@ -300,9 +308,14 @@ sections:
     - type: capability
       field: has_icbm
       equals: true
-    - type: param
-      key: IcbmHoldSetSpeed
-      equals: true
+    - type: any
+      conditions:
+      - type: param
+        key: IcbmHoldSetSpeed
+        equals: true
+      - type: param
+        key: SmartCruiseControlLong
+        equals: true
   - key: SccLongCoarseSteps
     widget: toggle
     title: 'SCC-L: Fast Steps (10 km/h)'

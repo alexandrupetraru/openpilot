@@ -115,12 +115,18 @@ the camera's range.
   (without this a hairpin from 50 was entered at 25-27 instead of 22 km/h). A bend or stop is judged at the speed the car
   will have reached there: leaving a slow bend with the set speed coming back up, the next one is not missed.
 * **Alerts.** **"Slow Down / Too sharp for cruise"** when the road ahead needs more braking than the ACC gives
-  (about 1.5 m/s^2 now), or a bend is tighter than it can slow for at all (under ~24 km/h: its 20 km/h floor plus the
-  coast band); not for a turn with the blinker under 50 km/h, which you brake for. **"Curve Ahead / Set speed is
+  (about 1.5 m/s^2 now), or a bend is tighter than it can slow for at all (even at its lowest speed, ~24 km/h, the
+  car would be more than 0.8 m/s^2 over the profile's limit); not for a turn you signal on its side under 50 km/h. **"Curve Ahead / Set speed is
   high"** just after engaging with the set speed 20 km/h over a bend.
-* **You win.** The accelerator drops the current slowdown until its point has passed. `+`/RES during a slowdown drops
-  it too (ICBM no longer presses back down 1.5 s later); `-` never does. The distance button stops Fast Steps' rocker
-  taps for 3 s (its open menu can turn a tap into a gap change); 1 km/h presses carry on, so a bend never waits.
+* **You win.** Nothing is pressed while you are on the accelerator, and ICBM does not count toward raising then.
+  The model's own slowdown you overrode stays dropped until its point has passed; bends and stops are looked at again
+  as soon as you let go, so a touch of the pedal never switches the bend safety net off. `+`/RES during a slowdown is
+  for that bend only: SCC-L stops lowering for it, and once it is over your set speed from before comes back (each new
+  bend is a new slowdown); `-` never cancels one. The distance button stops Fast Steps' rocker taps for 3 s (its open
+  menu can turn a tap into a gap change); 1 km/h presses carry on, so a bend never waits.
+* **Stops over 70 km/h only chime,** including a slowdown at speed whose end the plan does not show yet (it may be a
+  stop). A stop is recognised on the plan's own speeds too, and a plan whose first speed is far off the car's (more
+  than 3 m/s) never drives the model's slowdown or a stop's lowering.
 * **After you brake.** Braking cancels the ACC; RES within 60 s brings back the set speed you had before, not the one
   SCC-L had lowered to (SET still engages at the current speed; any `+`/`-` after RES keeps yours).
 * **HUD:** an `SCC-L` chip, blinking while it lowers. Logged in `longitudinalPlanSP.smartCruiseControl.longControl`.
@@ -161,8 +167,8 @@ only the drive logs will show):
 | Country bend R 120 m from 90 | 60 / 2.3, "Slow Down" 60 m before | 61 / 2.4 | 66 / 2.8 |
 | ... with Fast Steps | 58 / 2.2 | 60 / 2.3 | 66 / 2.8 |
 | Motorway exit R 60 m from 100 | 69 / 6.2, alert 189 m before | 69 / 6.2, 189 m | 69 / 6.2, 175 m |
-| ... with Fast Steps | 45 / 2.7 | 47 / 2.8 | 50 / 3.2 |
-| Hairpin R 15 m from 50 | 24 / 3.1, alert 135 m before | 24 / 3.1, alert 135 m | 25 / 3.2 |
+| ... with Fast Steps | 50 / 3.3 | 51 / 3.3 | 53 / 3.6 |
+| Hairpin R 15 m from 50 | 24 / 3.1 | 24 / 3.1 | 25 / 3.2 |
 | Behind a car at 40 (set 70): lowest set speed | 46 | 49 | 52 |
 | Stop from 50 with no car ahead: speed at the line | 27 | 31 | 35 (chime 112 m before) |
 | 10 min of a noisy straight at 90 (twice the noise too) | 0 presses | 0 | 0 |
@@ -173,6 +179,20 @@ Recommended: Standard; Relaxed on mountain passes, wet roads and at night; Aggre
 fast roads Fast Steps matters more than the profile (after its on-car test). Without it a sharp motorway exit is beyond
 what the ACC's braking and 1 km/h presses can do in the camera's range: SCC-L slows and says "Slow Down", you brake.
 
+**Hardened after two independent reviews (2026-11-28, an adversarial safety review and a bug hunt).** Fixed, each with a
+regression test (`test_scc_long_review_regressions.py`, opendbc `test_mqbevo_gen2.py` / `test_volkswagen_meb.py`):
+plain ICBM presses crashed on MQB and PQ VWs (Fast Steps' arguments passed to their builders, SCC-L on or off); a `+`
+in one bend waved the next, tighter one through (10.7 m/s^2); a touch of the accelerator switched a bend's slowdown
+off (8.2-10.4 m/s^2) and a held one ran its veto on after release; a gentle bend being driven hid a sharp one (8.75
+m/s^2); stops ahead at 85 km/h were lowered for; a 0.7 s glitch at 130 km/h with Fast Steps took the set speed to
+60-100; Fast Steps could pass the target upward with a car answering a tap twice or late, and a car ignoring taps
+lowered slower than without them; the distance button got through the panda with openpilot off; a stale "Slow Down"
+for 20 s; a stop released on a Jetlink swap; the depth cap missed on a slowdown's first frame; aTarget down to -137
+m/s^2; the set-speed memory armed by the main switch; settings that could not turn SCC-L off with Hold off. Not fixed
+yet: a Jetlink hand-back that resets the built-in model without changing `big` (needs modeld to publish Jetlink's
+handover count); the panda still lets the stock frame's `GRA_Tip_Stufe_2` / `GRA_Hauptschalter` through (openpilot
+copies them from the stalk). To check on the car: which values your distance button sends (ICBM only sees 3).
+
 **Fast Steps (10 km/h), a sub-toggle, off by default.** ICBM moves the set speed 1 km/h per press, at most 5 km/h per
 second (90 -> 50 takes 8 s). With Fast Steps, big changes use the rocker's taps (a driver's tap moved the set speed to
 the next multiple of 10 on this car), then 1 km/h presses to land exactly: 87 -> 52 is 80, 70, 60, then 8 x -1, about
@@ -180,12 +200,15 @@ the next multiple of 10 on this car), then 1 km/h presses to land exactly: 87 ->
 * a tap is used only where it cannot pass the target whether the car moves to the next multiple of 10, by 10, or by 1
   (a first-stage press): down only with 10 km/h to spare, up only with 20 (so even a tap applied twice stays under
   your set speed);
-* every tap must show in the car's set speed before anything else is pressed; one that does not show within 0.6 s
-  pauses all presses for 1 s and fast steps for 10 s;
-* a tap that moves the set speed the wrong way or by more than 10, or two that never show, turn Fast Steps off until
-  the next drive (1 km/h presses carry on);
-* the panda (the comma's safety chip, `volkswagen_meb.h`) now refuses rocker taps, like SET / RES, whenever openpilot
-  is not engaged. Installing the branch reflashes the panda.
+* a tap only once a slowdown has held for 1 s and its bend is still seen (a short glitch at 130 km/h never gets
+  one), and up only toward a target that has held 0.1 s;
+* after an up tap nothing is pressed until the car shows it, then 1 s more in which the set speed must not move again
+  (a second, late answer); an up tap that never shows blocks raising for 10 s and turns Fast Steps off if it lands
+  later. A down tap is waited for 0.3 s, then 1 km/h presses down carry on (a late one can only land lower);
+* a tap that moves the set speed the wrong way or by more than 10, a second answer, or two taps that never show turn
+  Fast Steps off until the next drive (1 km/h presses carry on); braking with a tap pending does not count;
+* the panda (the comma's safety chip, `volkswagen_meb.h`) now refuses rocker taps and the distance button, like
+  SET / RES, whenever openpilot is not engaged. Installing the branch reflashes the panda.
 
 **Test it once before turning it on**: empty road, engaged at 60 km/h with SCC-L on, hands on. Watch the dash set
 speed when SCC-L lowers for the first bend: it should go 60 -> 50 in one step, then by 1; afterwards back up in one

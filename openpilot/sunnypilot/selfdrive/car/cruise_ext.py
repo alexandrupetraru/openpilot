@@ -79,6 +79,11 @@ class VCruiseHelperSP:
     self.ceiling_restore_pending = False
     self.ceiling_enabled_prev = False
     self.ceiling_last_enable_button = None
+    # SCC-L: the driver's + / RES during an SCC-L slowdown is for that slowdown: the set speed from before comes back
+    # once it is over (otherwise the bend's speed would stay the set speed for the rest of the drive)
+    self.scc_long_active = False
+    self.scc_long_event = 0
+    self.press_restore = None  # (set speed before the press, SCC-L event it was pressed in)
 
     # Speed Limit Assist
     self.sla_state = SpeedLimitAssistState.disabled
@@ -174,9 +179,21 @@ class VCruiseHelperSP:
       self.ceiling_memory_frames = 0
       self.ceiling_restore_pending = False
       self.ceiling_enabled_prev = enabled
+      self.press_restore = None
       return
+    if not enabled:
+      self.press_restore = None
 
-    if self.ceiling_enabled_prev and not enabled:
+    if enabled:
+      for b in CS.buttonEvents:
+        if b.pressed and b.type.raw in (ButtonType.accelCruise, ButtonType.resumeCruise) and self.scc_long_active and \
+           self.press_restore is None and self.v_cruise_initialized:
+          self.press_restore = (self.v_cruise_kph, self.scc_long_event)
+        elif b.pressed and b.type.raw in (ButtonType.decelCruise, ButtonType.setCruise):
+          self.press_restore = None  # the driver chose a lower set speed: theirs
+
+    # armed by a cancel with the main switch on (braking); switching the ACC off clears the car's stored speed too
+    if self.ceiling_enabled_prev and not enabled and CS.cruiseState.available:
       if self.v_cruise_initialized and self.v_cruise_kph > 0:
         self.ceiling_memory_kph = self.v_cruise_kph
         self.ceiling_memory_frames = CEILING_MEMORY_FRAMES
@@ -197,14 +214,24 @@ class VCruiseHelperSP:
     self.ceiling_enabled_prev = enabled
 
   def apply_ceiling_memory(self) -> None:
-    """In the engaged branch after car sync: the remembered set speed comes back once the car's resume is adopted."""
+    """In the engaged branch after car sync: the remembered set speed comes back once the car's resume is adopted, and
+    the set speed from before a + / RES in an SCC-L slowdown once that slowdown is over."""
+    if self.press_restore is not None and self.car_sync_frames <= 0:
+      before, event = self.press_restore
+      if not self.scc_long_active or self.scc_long_event != event:
+        if before > self.v_cruise_kph:
+          self.v_cruise_kph = float(np.clip(before, self.v_cruise_min, V_CRUISE_MAX))
+        self.press_restore = None
     if self.ceiling_restore_pending and self.car_sync_frames <= 0:
       if self.ceiling_memory_kph > self.v_cruise_kph:
         self.v_cruise_kph = float(np.clip(self.ceiling_memory_kph, self.v_cruise_min, V_CRUISE_MAX))
       self.ceiling_restore_pending = False
 
   def update_speed_limit_assist(self, is_metric, LP_SP: custom.LongitudinalPlanSP) -> None:
-    self.scc_long_available = bool(LP_SP.smartCruiseControl.longControl.available)
+    long = LP_SP.smartCruiseControl.longControl
+    self.scc_long_available = bool(long.available)
+    self.scc_long_active = bool(long.available and long.active)
+    self.scc_long_event = int(long.eventId)
     resolver = LP_SP.speedLimit.resolver
     self.has_speed_limit = resolver.speedLimitValid or resolver.speedLimitLastValid
     self.speed_limit_final_last = LP_SP.speedLimit.resolver.speedLimitFinalLast

@@ -80,14 +80,23 @@ class Loop:
       long.active = self.scc.active
       long.vTarget = float(self.scc.output_v_target) if self.scc.active else UNSET
       long.eventId = self.scc.event_id
-      long.coarseSteps = self.coarse
+      long.coarseSteps = self.scc.coarse_steps  # as the planner publishes it (SCC-L gates 10 km/h steps)
       long.profile = self.personality if self.personality in (0, 1, 2) else 1
       self.lp = lp
       if self.scc.slow_down and self.alert_at is None:
         self.alert_at = self.car.s
     CS = _cs(self.ceiling, buttons, v_ego_kph=self.car.v_kph, cluster_kph=self.car.set_kph)
-    self.icbm.run(CS, _cc(), self.lp, True)
-    self.car.step(self.icbm.cruise_button, self.icbm.v_target)
+    cc = _cc()
+    cc.cruiseControl.override = override
+    self.icbm.run(CS, cc, self.lp, True)
+    if override:  # the driver holds the speed on the accelerator
+      self.car.frame += 1
+      self.car.s += self.car.v * DT_CTRL
+      self.car.cmd.append(0.)
+      self.car.cmd.popleft()
+      self.car.a = 0.
+    else:
+      self.car.step(self.icbm.cruise_button, self.icbm.v_target)
     self.peak_lat = max(self.peak_lat, self.car.v ** 2 * self.curvature(self.car.s))
     self.trace.append((self.car.s, self.car.v_kph, self.car.set_kph))
     self.frame += 1
@@ -181,9 +190,12 @@ class TestSccLongClosedLoop(OpenpilotTestCase):
       inp.big = big[0]
       orig(inp)
     loop.scc.update = update
-    loop.drive(until_s=370.)
-    assert loop.peak_lat < 2.4 + 0.8, loop.peak_lat
-    assert not loop.scc.trusted or loop.scc.trusted_frames > 0
+    untrusted_seen = False
+    while loop.car.s < 370.:
+      loop.step()
+      untrusted_seen |= not loop.scc.trusted
+    assert untrusted_seen  # the swap really reset the model's trust on the way in
+    assert loop.peak_lat < 2.4 + 0.8, loop.peak_lat  # and the bend was slowed for all the same
 
   def test_fast_steps_lower_faster(self):
     times = {}

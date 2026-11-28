@@ -150,6 +150,23 @@ class TestIcbmSccLong(OpenpilotTestCase):
     icbm.run(_cs(70, cluster_kph=50), _cc(), lp_long(None, available=False, profile=0), True)
     assert icbm.restore_delay_frames == RESTORE_DELAY_FRAMES
 
+  def test_no_raise_counted_while_on_the_accelerator(self):
+    # review finding: the restore wait ran down during an override, so a slowdown the pedal dropped was raised back
+    # up the moment it was let go
+    from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.controller import RESTORE_DELAY_FRAMES
+    lp = lp_long(None)
+    cc = _cc()
+    cc.cruiseControl.override = True
+    for _ in range(RESTORE_DELAY_FRAMES + 50):
+      self.icbm.run(_cs(70, cluster_kph=50), cc, lp, True)
+    assert self.icbm.raise_frames == 0
+    assert self.run_icbm(lp, cluster_kph=50, n=RESTORE_DELAY_FRAMES - 20) == SendButtonState.none  # the full wait again
+    # without SCC-L nothing changes: the wait counts as before
+    icbm = IntelligentCruiseButtonManagement(self.CP, custom.CarParamsSP(pcmCruiseSpeed=False), params=_Params(True))
+    for _ in range(50):
+      icbm.run(_cs(70, cluster_kph=50), cc, lp_long(None, available=False), True)
+    assert icbm.raise_frames == 50
+
   def test_no_raise_on_a_stale_plan(self):
     lp = lp_long(None)
     self.run_icbm(lp, cluster_kph=50, n=FIRST_PRESS_FRAMES + 200, plan_fresh=False)
@@ -163,9 +180,15 @@ class TestCeilingMemory(OpenpilotTestCase):
     self.helper = VCruiseHelper(self.CP, custom.CarParamsSP(pcmCruiseSpeed=False))
     self.CS_IC = CarStateIC()
 
-  def step(self, car_kph, buttons=(), enabled=True, n=1, available=True):
+  def _lp(self, available=True, long_active=False, event=0):
     lp = custom.LongitudinalPlanSP()
     lp.smartCruiseControl.longControl.available = available
+    lp.smartCruiseControl.longControl.active = long_active
+    lp.smartCruiseControl.longControl.eventId = event
+    return lp
+
+  def step(self, car_kph, buttons=(), enabled=True, n=1, available=True, long_active=False, event=0):
+    lp = self._lp(available, long_active, event)
     for i in range(n):
       v = car_kph * CV.KPH_TO_MS
       CS = car.CarState(cruiseState={"available": True, "enabled": enabled, "speed": v, "speedCluster": v})
@@ -255,4 +278,39 @@ class TestCeilingMemory(OpenpilotTestCase):
     self.step(55, press(ButtonType.setCruise), enabled=False)     # then SET at the current speed
     self.step(55, press(ButtonType.setCruise, False), enabled=False)
     assert self.step(55, n=CAR_SYNC_FRAMES + 10) == 55
+
+  def test_main_switch_off_never_arms_it(self):
+    # review finding: switching the ACC's main switch off (which clears the car's stored speed) armed the memory
+    self.step(90, enabled=False, n=2)
+    self.step(90, n=3)
+    self.step(60, n=5)
+    v = 60 * CV.KPH_TO_MS
+    for _ in range(10):  # main switch off: not available
+      CS = car.CarState(cruiseState={"available": False, "enabled": False, "speed": v, "speedCluster": v})
+      self.helper.update_speed_limit_assist(True, self._lp())
+      self.helper.update_v_cruise(CS, self.CS_IC, enabled=False, is_metric=True)
+    self.step(60, enabled=False, n=5)
+    self.step(60, press(ButtonType.resumeCruise), enabled=False)
+    self.step(60, press(ButtonType.resumeCruise, False), enabled=False)
+    assert self.step(60, n=CAR_SYNC_FRAMES + 10) == 60
+
+  def test_a_plus_in_a_slowdown_is_for_that_slowdown(self):
+    # review finding: + during an SCC-L slowdown left the bend's speed as the set speed for the rest of the drive
+    self.step(80, enabled=False, n=2)
+    self.step(80, n=3)
+    self.step(40, n=5, long_active=True, event=3)             # SCC-L lowered the car to 40 for a bend
+    self.step(40, press(ButtonType.accelCruise), long_active=True, event=3)
+    self.step(50, press(ButtonType.accelCruise, False), long_active=True, event=3)  # the car's rocker step
+    assert self.step(50, n=CAR_SYNC_FRAMES + 10, long_active=True, event=3) == 50   # this bend: theirs
+    assert self.step(50, n=5, long_active=False) == 80                              # after it: their set speed again
+    # a - press keeps the driver's lower choice
+    self.step(80, n=5)
+    self.step(40, n=5, long_active=True, event=4)
+    self.step(40, press(ButtonType.accelCruise), long_active=True, event=4)
+    self.step(50, press(ButtonType.accelCruise, False), long_active=True, event=4)
+    self.step(50, n=CAR_SYNC_FRAMES + 10, long_active=True, event=4)
+    self.step(50, press(ButtonType.decelCruise), long_active=True, event=4)
+    self.step(49, press(ButtonType.decelCruise, False), long_active=True, event=4)
+    self.step(49, n=CAR_SYNC_FRAMES + 10, long_active=True, event=4)
+    assert self.step(49, n=5, long_active=False) == 49
 

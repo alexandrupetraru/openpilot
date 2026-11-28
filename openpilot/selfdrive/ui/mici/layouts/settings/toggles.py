@@ -109,7 +109,8 @@ class TogglesLayoutMici(NavScroller):
         self._experimental_btn.set_visible(False)
         self._experimental_btn.set_checked(False)
         # SCC-L (stock ACC + ICBM) gives the driving personality something to tune
-        self._personality_toggle.set_visible(ui_state.has_icbm and ui_state.params.get_bool("SmartCruiseControlLong"))
+        self._personality_toggle.set_visible(ui_state.has_icbm and ui_state.params.get_bool("SmartCruiseControlLong") and
+                                             bool(ui_state.params.get("IcbmHoldSetSpeed", return_default=True)))
         ui_state.params.remove("ExperimentalMode")
 
     # Refresh toggles from params to mirror external changes

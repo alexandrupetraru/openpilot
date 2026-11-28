@@ -146,8 +146,9 @@ class TestSccLongFuzz(OpenpilotTestCase):
           assert not (inp.lead and inp.lead_d < lc.STOP_LEAD_DIST)
         if c.active and not was_active:
           assert c.event_id == (last_id + 1) % (2 ** 32)
-        else:
-          assert c.event_id == last_id
+        elif c.event_id != last_id:
+          # a new event while lowering: the next bend, or another term starting; never while idle, always by one
+          assert c.active and c.event_id == (last_id + 1) % (2 ** 32)
         was_active, last_id = c.active, c.event_id
     assert frames == 80 * 1500
     # the invariants were exercised while lowering, by every term

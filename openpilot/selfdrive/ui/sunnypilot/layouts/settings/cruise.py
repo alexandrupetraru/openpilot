@@ -176,7 +176,8 @@ class CruiseLayout(Widget):
       if has_long or has_icbm:
         self.custom_acc_toggle.action_item.set_enabled(((has_long and not ui_state.CP.pcmCruise) or has_icbm) and ui_state.is_offroad())
         self.dec_toggle.action_item.set_enabled(has_long)
-        scc_l_on = has_icbm and self.scc_l_toggle.action_item.get_state()
+        # SCC-L runs only with Hold Set Speed: only then is vision replaced
+        scc_l_on = has_icbm and self.scc_l_toggle.action_item.get_state() and self.icbm_hold_toggle.action_item.get_state()
         self.scc_v_toggle.action_item.set_enabled(not scc_l_on)
         self.scc_m_toggle.action_item.set_enabled(True)
         scc_v_desc = tr(SCC_V_REPLACED_DESC) if scc_l_on else tr("Use vision path predictions to estimate the appropriate speed to drive through turns ahead.")
@@ -231,7 +232,8 @@ class CruiseLayout(Widget):
       self.scc_l_coarse_toggle.set_visible(False)
       return
     hold = self.icbm_hold_toggle.action_item.get_state()
-    self.scc_l_toggle.action_item.set_enabled(has_icbm and hold and ui_state.is_offroad())
+    # needs Hold to turn on; can always be turned off
+    self.scc_l_toggle.action_item.set_enabled(has_icbm and (hold or self.scc_l_toggle.action_item.get_state()) and ui_state.is_offroad())
     desc = tr(SCC_L_DESC) if hold else "<b>" + tr(SCC_L_HOLD_REQUIRED) + "</b>\n\n" + tr(SCC_L_DESC)
     if self.scc_l_toggle.description != desc:
       self.scc_l_toggle.set_description(desc)
