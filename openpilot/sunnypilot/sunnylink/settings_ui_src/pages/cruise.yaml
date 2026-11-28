@@ -245,6 +245,11 @@ sections:
       - type: capability
         field: has_icbm
         equals: true
+    - type: not
+      condition:
+        type: param
+        key: SmartCruiseControlLong
+        equals: true
   - key: SmartCruiseControlMap
     widget: toggle
     title: Map
@@ -267,3 +272,36 @@ sections:
       - type: capability
         field: has_icbm
         equals: true
+  - key: SmartCruiseControlLong
+    widget: toggle
+    title: Model (SCC-L)
+    description: The driving model sets the speed. ICBM lowers the car's set speed for bends, slowdowns and stops the
+      model plans ahead, and raises it back to your set speed (and the speed limit with its offset) after. Cars ahead
+      stay with the car's own radar ACC. Replaces Vision; Map can stay on for bends beyond the camera's range. The car
+      cannot stop by itself, so you brake for stops. Needs ICBM Hold Set Speed.
+    visibility:
+    - type: capability
+      field: has_icbm
+      equals: true
+    enablement:
+    - {$ref: "#/macros/offroad"}
+    - type: capability
+      field: has_icbm
+      equals: true
+    - type: param
+      key: IcbmHoldSetSpeed
+      equals: true
+  - key: SccLongCoarseSteps
+    widget: toggle
+    title: 'SCC-L: Fast Steps (10 km/h)'
+    description: Big speed changes in 10 km/h steps of the stalk's rocker, then 1 km/h presses to land exactly (never
+      past the target). Turn on only after the supervised on-car test in the Tiguan notes.
+    visibility:
+    - type: param
+      key: SmartCruiseControlLong
+      equals: true
+    - type: capability
+      field: brand
+      equals: volkswagen
+    enablement:
+    - {$ref: "#/macros/offroad"}

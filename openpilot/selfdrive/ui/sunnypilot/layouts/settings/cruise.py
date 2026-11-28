@@ -30,6 +30,16 @@ ACC_NOLONG_DESCRIPTION = tr_noop("This feature can only be used with sunnypilot 
 ACC_PCMCRUISE_DISABLED_DESCRIPTION = tr_noop("This feature is not supported on this platform due to vehicle limitations.")
 ONROAD_ONLY_DESCRIPTION = tr_noop("Start the vehicle to check vehicle compatibility.")
 
+SCC_L_DESC = tr_noop("The driving model sets the speed: ICBM lowers the car's set speed for bends, slowdowns and stops " +
+                     "the model plans ahead, and raises it back to your set speed (and the speed limit with its offset) " +
+                     "after. Cars ahead stay with the car's own radar ACC. Replaces Smart Cruise Control - Vision; " +
+                     "Smart Cruise Control - Map can stay on for bends beyond the camera's range. The car cannot stop " +
+                     "by itself: you brake for stops. Needs ICBM: Hold Set Speed.")
+SCC_L_HOLD_REQUIRED = tr_noop("Turn on ICBM: Hold Set Speed to use SCC-L.")
+SCC_L_COARSE_DESC = tr_noop("Big speed changes in 10 km/h steps of the stalk's rocker, then 1 km/h presses to land exactly " +
+                            "(never past the target). Turn on only after the supervised on-car test in the Tiguan notes.")
+SCC_V_REPLACED_DESC = tr_noop("Replaced by SCC-L while SCC-L is on.")
+
 
 class CruiseLayout(Widget):
   def __init__(self):
@@ -62,6 +72,16 @@ class CruiseLayout(Widget):
       title=tr("Smart Cruise Control - Map"),
       description=tr("Use map data to estimate the appropriate speed to drive through turns ahead."),
       param="SmartCruiseControlMap")
+
+    self.scc_l_toggle = toggle_item_sp(
+      title=tr("Smart Cruise Control - Model (SCC-L)"),
+      description=tr(SCC_L_DESC),
+      param="SmartCruiseControlLong")
+
+    self.scc_l_coarse_toggle = toggle_item_sp(
+      title=tr("SCC-L: Fast Steps (10 km/h)"),
+      description=tr(SCC_L_COARSE_DESC),
+      param="SccLongCoarseSteps")
 
     self.custom_acc_toggle = toggle_item_sp(
       title=tr("Custom ACC Speed Increments"),
@@ -99,6 +119,8 @@ class CruiseLayout(Widget):
       self.dec_toggle,
       self.scc_v_toggle,
       self.scc_m_toggle,
+      self.scc_l_toggle,
+      self.scc_l_coarse_toggle,
       self.custom_acc_toggle,
       self.custom_acc_short_increment,
       self.custom_acc_long_increment,
@@ -154,8 +176,12 @@ class CruiseLayout(Widget):
       if has_long or has_icbm:
         self.custom_acc_toggle.action_item.set_enabled(((has_long and not ui_state.CP.pcmCruise) or has_icbm) and ui_state.is_offroad())
         self.dec_toggle.action_item.set_enabled(has_long)
-        self.scc_v_toggle.action_item.set_enabled(True)
+        scc_l_on = has_icbm and self.scc_l_toggle.action_item.get_state()
+        self.scc_v_toggle.action_item.set_enabled(not scc_l_on)
         self.scc_m_toggle.action_item.set_enabled(True)
+        scc_v_desc = tr(SCC_V_REPLACED_DESC) if scc_l_on else tr("Use vision path predictions to estimate the appropriate speed to drive through turns ahead.")
+        if self.scc_v_toggle.description != scc_v_desc:
+          self.scc_v_toggle.set_description(scc_v_desc)
       else:
         ui_state.params.remove("CustomAccIncrementsEnabled")
         ui_state.params.remove("DynamicExperimentalControl")
@@ -170,6 +196,8 @@ class CruiseLayout(Widget):
       has_icbm = has_long = False
       self.icbm_toggle.action_item.set_enabled(False)
       self.icbm_toggle.set_description(tr(ONROAD_ONLY_DESCRIPTION))
+
+    self._update_scc_l(has_icbm, has_long)
 
     show_custom_acc_desc = False
 
@@ -194,6 +222,22 @@ class CruiseLayout(Widget):
         self.custom_acc_toggle.show_description(True)
 
     self._on_custom_acc_toggle(self.custom_acc_toggle.action_item.get_state())
+
+  def _update_scc_l(self, has_icbm: bool, has_long: bool) -> None:
+    """SCC-L: stock ACC + ICBM only, offroad only, with Hold Set Speed; fast steps only on a VW."""
+    icbm_car = ui_state.CP_SP is not None and ui_state.CP_SP.intelligentCruiseButtonManagementAvailable and not has_long
+    self.scc_l_toggle.set_visible(icbm_car)
+    if not icbm_car:
+      self.scc_l_coarse_toggle.set_visible(False)
+      return
+    hold = self.icbm_hold_toggle.action_item.get_state()
+    self.scc_l_toggle.action_item.set_enabled(has_icbm and hold and ui_state.is_offroad())
+    desc = tr(SCC_L_DESC) if hold else "<b>" + tr(SCC_L_HOLD_REQUIRED) + "</b>\n\n" + tr(SCC_L_DESC)
+    if self.scc_l_toggle.description != desc:
+      self.scc_l_toggle.set_description(desc)
+    vw = ui_state.CP is not None and ui_state.CP.brand == "volkswagen"
+    self.scc_l_coarse_toggle.set_visible(vw and self.scc_l_toggle.action_item.get_state())
+    self.scc_l_coarse_toggle.action_item.set_enabled(ui_state.is_offroad())
 
   def _on_custom_acc_toggle(self, state):
     self.custom_acc_short_increment.set_visible(state)

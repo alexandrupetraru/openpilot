@@ -25,6 +25,9 @@ class SmartCruiseControlRenderer(Widget):
 
     self._vision_fade = AlertFadeAnimator(gui_app.target_fps)
     self._map_fade = AlertFadeAnimator(gui_app.target_fps)
+    self._long_fade = AlertFadeAnimator(gui_app.target_fps)
+    self.long_enabled = False
+    self.long_active = False
 
     self.font = gui_app.font(FontWeight.BOLD)
 
@@ -39,12 +42,16 @@ class SmartCruiseControlRenderer(Widget):
       self.vision_active = vision.active
       self.map_enabled = map_.enabled
       self.map_active = map_.active
+      long = lp_sp.smartCruiseControl.longControl
+      self.long_enabled = long.available and long.enabled
+      self.long_active = long.available and long.active
 
     if sm.updated["carControl"]:
       self.long_override = sm["carControl"].cruiseControl.override
 
     self._vision_fade.update(self.vision_active)
     self._map_fade.update(self.map_active)
+    self._long_fade.update(self.long_active)
 
   def _draw_icon(self, rect_center_x, rect_height, x_offset, y_offset, name, alpha=1.0):
     text = name
@@ -83,9 +90,10 @@ class SmartCruiseControlRenderer(Widget):
     y1_offset = -40
     y2_offset = -100
 
-    orders = [y1_offset, y2_offset]
+    orders = [y1_offset, y2_offset, y2_offset - 60]
     y_scc_v = 0
     y_scc_m = 0
+    y_scc_l = 0
     idx = 0
 
     if self.vision_enabled:
@@ -96,6 +104,10 @@ class SmartCruiseControlRenderer(Widget):
       y_scc_m = orders[idx]
       idx += 1
 
+    if self.long_enabled:
+      y_scc_l = orders[idx]
+      idx += 1
+
     if self.vision_enabled:
       alpha = self._vision_fade.alpha if self.vision_active else 1.0
       self._draw_icon(rect.x + rect.width / 2, rect.height, x_offset, y_scc_v, "SCC-V", alpha)
@@ -103,3 +115,7 @@ class SmartCruiseControlRenderer(Widget):
     if self.map_enabled:
       alpha = self._map_fade.alpha if self.map_active else 1.0
       self._draw_icon(rect.x + rect.width / 2, rect.height, x_offset, y_scc_m, "SCC-M", alpha)
+
+    if self.long_enabled:
+      alpha = self._long_fade.alpha if self.long_active else 1.0
+      self._draw_icon(rect.x + rect.width / 2, rect.height, x_offset, y_scc_l, "SCC-L", alpha)
