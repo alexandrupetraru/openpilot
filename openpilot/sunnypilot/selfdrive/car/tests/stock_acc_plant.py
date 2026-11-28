@@ -9,9 +9,10 @@ a 10 km/h rocker step to the next multiple of 10 where it lands at or short of I
 sends them), and the car's speed answers the set speed after a lag, braking in proportion to how far the set speed is
 under the car's speed (as zoompilot measured on Mazda's stock ACC) and following a lead.
 
-PROVISIONAL like long_controller's ACC constants, which it mirrors so that the controller's inversion is exact here:
-tools/scc_long/fit_acc_plant.py fits both to the owner's drive logs. A test passing on this plant shows the logic,
-not the car's numbers.
+Fitted with long_controller's ACC constants, which it mirrors so that the controller's inversion is exact here, by
+tools/scc_long/fit_acc_plant.py on the owner's drive of 2026-11-27 (city and local roads at night on snow, up to 72 km/h
+engaged): this ACC brakes gently for a lowered set speed (0.7-0.9 m/s^2). A test passing on this plant shows the logic
+on that measurement; refit with more drives, above all faster ones.
 """
 from collections import deque
 from dataclasses import dataclass
@@ -29,14 +30,15 @@ PRESS_FRAMES = 21  # the VW interface sends a press at most every 0.2 s (icbm.py
 
 @dataclass
 class AccPlantParams:
-  lag: float = lc.ACC_LAG              # s from a set speed change to the ACC's answer
-  tau: float = 0.4                     # s, the drivetrain's first-order lag
+  # fitted to the owner's drive with SCC-L's ACC constants (long_controller.py); lag + tau make its ACC_LAG
+  lag: float = 0.2                     # s from a set speed change to the ACC's answer
+  tau: float = 0.8                     # s, the drivetrain's first-order lag
   gap_base_kph: float = lc.ACC_GAP_BASE_KPH
   gap_kph_per_ms2: float = lc.ACC_GAP_KPH_PER_MS2
   a_dec_max: float = lc.ACC_DECEL_CAP
   coast: float = -0.05                 # m/s^2 with the set speed just under the car's speed
-  k_acc: float = 0.1                   # m/s^2 per km/h of set speed over the car's speed
-  a_acc_max: float = 1.0
+  k_acc: float = 0.05                  # m/s^2 per km/h of set speed over the car's speed (logged: +0.4 at 9, +0.87 at 19)
+  a_acc_max: float = 0.9
   time_gap: float = 1.8                # s, the ACC's following distance
   s0: float = 4.
   min_set: int = 20

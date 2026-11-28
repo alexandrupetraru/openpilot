@@ -110,12 +110,12 @@ the camera's range.
   the set speed at once: it lowers it as far under the car's speed as the braking the bend needs, starting when the bend
   needs 0.3 m/s^2, so the car slows on the model's timing. It counts the presses still needed before a lower set speed
   bites.
-* **Landing on the bend's speed.** The ACC only coasts while its set speed is within ~4 km/h under the car's, so
-  while the car is still faster than a bend's speed SCC-L sets 4 km/h under it, then the bend's speed once there
-  (without this a hairpin from 50 was entered at 25-27 instead of 22 km/h). A bend or stop is judged at the speed the car
-  will have reached there: leaving a slow bend with the set speed coming back up, the next one is not missed.
+* **Landing on the bend's speed.** The ACC only coasts while its set speed is within ~1 km/h under the car's (fitted
+  from your drive), so while the car is still faster than a bend's speed SCC-L sets that much under it, then the bend's
+  speed once there. A bend or stop is judged at the speed the car will have reached there: leaving a slow bend with the
+  set speed coming back up, the next one is not missed.
 * **Alerts.** **"Slow Down / Too sharp for cruise"** when the road ahead needs more braking than the ACC gives
-  (about 1.5 m/s^2 now), or a bend is tighter than it can slow for at all (even at its lowest speed, ~24 km/h, the
+  (about 0.8 m/s^2 on this car), or a bend is tighter than it can slow for at all (even at its lowest speed, ~21 km/h, the
   car would be more than 0.8 m/s^2 over the profile's limit); not for a turn you signal on its side under 50 km/h. **"Curve Ahead / Set speed is
   high"** just after engaging with the set speed 20 km/h over a bend.
 * **You win.** Nothing is pressed while you are on the accelerator, and ICBM does not count toward raising then.
@@ -157,27 +157,32 @@ My first guess for Aggressive (2.8 -> 2.1) broke a hard rule (an R 52 m bend tak
 passes on training, held-out, mountain and motorway roads, on both models. The stop target and the margin over a car
 ahead are preferences, not tuned. `test_scc_long_profiles_tuned.py` keeps every profile to the hard rules.
 
-Simulated on the provisional ACC model (Fast Steps off unless noted; the same on both models, whose real differences
-only the drive logs will show):
+Re-searched on the fitted ACC (2026-11-28, below): the search's best was no better on held-out roads (Relaxed 9.67
+against 9.69, by taking bends faster than its calm target; Aggressive 10.68 against 10.63), so the profiles are
+unchanged, and all three pass the hard rules on the fitted ACC, mountain and motorway roads included.
+
+Simulated on the fitted ACC (Fast Steps off unless noted; the same on both models, whose real differences only more
+drive logs will show):
 
 | | Relaxed | Standard | Aggressive |
 |---|---|---|---|
-| City bend R 44 m from 60: entry speed / peak lateral | 36 km/h / 2.3 m/s^2 | 37 / 2.4 | 42 / 3.1 |
-| ... back to 60 after it | 5.9 s (3.2 with Fast Steps) | 5.3 s (2.8) | 3.9 s (3.8) |
-| Country bend R 120 m from 90 | 60 / 2.3, "Slow Down" 60 m before | 61 / 2.4 | 66 / 2.8 |
-| ... with Fast Steps | 58 / 2.2 | 60 / 2.3 | 66 / 2.8 |
-| Motorway exit R 60 m from 100 | 69 / 6.2, alert 189 m before | 69 / 6.2, 189 m | 69 / 6.2, 175 m |
-| ... with Fast Steps | 50 / 3.3 | 51 / 3.3 | 53 / 3.6 |
-| Hairpin R 15 m from 50 | 24 / 3.1 | 24 / 3.1 | 25 / 3.2 |
-| Behind a car at 40 (set 70): lowest set speed | 46 | 49 | 52 |
-| Stop from 50 with no car ahead: speed at the line | 27 | 31 | 35 (chime 112 m before) |
+| City bend R 44 m from 60: entry speed / peak lateral | 35 km/h / 2.2 m/s^2 | 37 / 2.3 | 41 / 3.0 |
+| ... back to 60 after it | 7.7 s (4.8 with Fast Steps) | 7.0 s (4.2) | 5.5 s (3.6) |
+| Country bend R 120 m from 90 | 64 / 2.6, "Slow Down" 150 m before | 64 / 2.6, 121 m | 66 / 2.8 |
+| Motorway exit R 60 m from 100 | 75 / 7.1, "Slow Down" 269 m before: you brake | the same | the same |
+| Hairpin R 15 m from 50 | 21 / 2.3 | 21 / 2.4 | 24 / 3.0 |
+| Behind a car at 40 (set 70): lowest set speed | 45 | 47 | 52 |
+| Stop from 50 with no car ahead: speed at the line | 27 | 30 | 35 (chime 112 m before) |
 | 10 min of a noisy straight at 90 (twice the noise too) | 0 presses | 0 | 0 |
-| 12 random twisty 4 km roads: bends over 3 m/s^2 / average speed | 28 / 71 km/h | 28 / 72 | 34 / 75 |
-| 8 mountain roads (bends every 50-200 m): alerts per km / average speed | 3.3 / 39 km/h | 3.0 / 41 | 2.1 / 44 |
+| 12 random twisty 4 km roads: bends over 3 m/s^2 / average speed | 31 / 70 km/h | 31 / 71 | 33 / 74 |
+| 8 mountain roads of 3 km (bends every 50-200 m): alerts per km / average speed | 2.3 / 37 km/h | 2.0 / 39 | 1.8 / 42 |
 
-Recommended: Standard; Relaxed on mountain passes, wet roads and at night; Aggressive only on dry roads you know. On
-fast roads Fast Steps matters more than the profile (after its on-car test). Without it a sharp motorway exit is beyond
-what the ACC's braking and 1 km/h presses can do in the camera's range: SCC-L slows and says "Slow Down", you brake.
+Bends and the motorway exit come out the same with Fast Steps: with this ACC the set speed follows the car down no
+faster than 1 km/h presses go, so Fast Steps mostly shortens the climb back up after a bend.
+
+Recommended: Standard; Relaxed on mountain passes, wet roads and at night; Aggressive only on dry roads you know. This
+ACC brakes at most ~0.8 m/s^2 for a lowered set speed, so a sharp bend from speed (a motorway exit, a tight bend after a
+straight) is beyond set-speed control in the camera's range: SCC-L slows and says "Slow Down" early, you brake.
 
 **Hardened after two independent reviews (2026-11-28, an adversarial safety review and a bug hunt).** Fixed, each with a
 regression test (`test_scc_long_review_regressions.py`, opendbc `test_mqbevo_gen2.py` / `test_volkswagen_meb.py`):
@@ -191,7 +196,13 @@ for 20 s; a stop released on a Jetlink swap; the depth cap missed on a slowdown'
 m/s^2; the set-speed memory armed by the main switch; settings that could not turn SCC-L off with Hold off. Not fixed
 yet: a Jetlink hand-back that resets the built-in model without changing `big` (needs modeld to publish Jetlink's
 handover count); the panda still lets the stock frame's `GRA_Tip_Stufe_2` / `GRA_Hauptschalter` through (openpilot
-copies them from the stalk). To check on the car: which values your distance button sends (ICBM only sees 3).
+copies them from the stalk). To check on the car: which values your distance button sends (it was never pressed in
+the logged drives, so they do not show it yet).
+
+**Found on your drive (2026-11-28) and fixed:** a slowdown held right at your set speed (behind a car, with its floor
+of the car's speed + 7 km/h equal to the set speed) flipped between 1 km/h under it and nothing every frame: 1 km/h
+presses back and forth, and a new slowdown each time, which drops your `+` veto. A slowdown now starts only 2 km/h under
+your set speed and ends at it only after the profile's release time (`test_an_output_held_at_the_set_speed_never_flickers`).
 
 **Fast Steps (10 km/h), a sub-toggle, off by default.** ICBM moves the set speed 1 km/h per press, at most 5 km/h per
 second (90 -> 50 takes 8 s). With Fast Steps, big changes use the rocker's taps (a driver's tap moved the set speed to
@@ -220,20 +231,41 @@ much beyond ~150 m at speed (keep SCC-Map on for that). Over 90 km/h only bends 
 drives have been replayed. During the 5 s after modeld starts or a Jetlink swap or hand-back it freezes model
 slowdowns (bends still work).
 
-**Provisional numbers, to fit from your drives.** The ACC response (lag 1.0 s, gap 4 km/h + 12 km/h per m/s^2 of
-braking, 1.5 m/s^2 cap), the horizons and the lateral limits are starting values. With the comma on the home Wi-Fi:
+**Fitted from your drive (2026-11-28).** Route `00000094` (102 min kept on the comma, 65 engaged and moving: Cluj and
+around at night on snow, 45 km/h median, 93 max) and `00000095` (8 min of city):
+
+* **The stock ACC brakes gently for a lowered set speed.** `fit_acc_plant.py` simulates the ACC on the logged set
+  speeds of every clean engaged stretch (no pedal, no car within 80 m: 42 stretches, 15.5 min) and fits the logged
+  acceleration: 0.2-0.3 s lag plus a 0.8-1.0 s drivetrain response (SCC-L's 1.0 s), braking from a ~1 km/h gap at 8 km/h
+  per m/s^2 up to **0.7-0.9 m/s^2** (bootstrapped). The guesses were a 4 km/h coast band and 1.5 m/s^2 (rms error 0.34
+  against 0.14 fitted). Of 5 clean drops of 8 km/h or more the hardest braked at 1.23 m/s^2, the median at 0.6. Only 15 s
+  of that braking was clean and none over 72 km/h: refit after faster drives.
+* **What that means:** gentle bends come out slightly better (R 44 m from 60: 2.3 m/s^2), but a bend that needs more
+  than ~0.8 m/s^2 from 10 s out cannot be slowed for in full by the set speed alone: 72 -> R 45 m enters at 3.4 m/s^2,
+  87 -> R 70 m at 4.1, a motorway exit R 60 m from 100 at 7.1, each with **"Slow Down" 6-10 s before** (earlier than on
+  the guesses, because SCC-L now knows the ACC is weak). Fast Steps rarely help with this ACC: the set speed follows the
+  car down at its braking rate, which 1 km/h presses keep up with; a 10 km/h tap only fits a big drop at once.
+* **Phantom slowdowns: 1 in 1.1 engaged hours,** on a snow-covered straight past a fuel station at night (the big
+  model planned 49 -> ~20 km/h for 4 s; you drove on). Shorter big-model horizons (4-5 s) or a longer persistence (1 s)
+  did not remove it and only made the real slowdowns later, so they are unchanged. 20 slowdowns in all (13 bends, 7 the
+  model's own), the model's starting 1.1-3.1 s before you braked. One bend over 2.3 m/s^2 with no slowdown: at 23 km/h,
+  at the ACC's 20 km/h floor.
+* **Bends and snow:** in your bends the model's own plan matched your speed (39 / 39 km/h median, 51 / 52 over 40 km/h)
+  and was under SCC-L's bend limit in 96 % of them, so on snow the model term already slows as you do; the bend limit
+  (2.4 -> 1.8 m/s^2) is the safety net and stays.
+* **Kept:** the horizons (the big model's plan swings more than the small one's at every horizon, but 6 s found the real
+  slowdowns earliest with no more phantoms), the 90 km/h limit on the model's own slowdowns (no highway drive yet).
+  **ACC_19's lead fields are no use:** the lead object flag never set in 131k frames, so the vision lead stays.
 
 ```bash
 PYTHONPATH=/data/openpilot python tools/scc_long/fit_acc_plant.py /data/media/0/realdata/<route>--*
 PYTHONPATH=/data/openpilot python tools/scc_long/plan_swing.py /data/media/0/realdata/<route>--*
-PYTHONPATH=/data/openpilot python tools/scc_long/acc19_leads.py /data/media/0/realdata/<route>--*
 PYTHONPATH=/data/openpilot python tools/scc_long/replay.py /data/media/0/realdata/<route>--* --json /tmp/scc_long.json
 ```
 
-`replay.py` runs SCC-L on any logged drive (it only needs the logged model), so drives with SCC-L off count too: it
-reports slowdowns per hour by reason, phantoms (lowered, then driven straight with no braking, or overridden) and missed
-bends (over 2.3 m/s^2 with no slowdown before). The fitted values replace the provisional ones in
-`smart_cruise_control/long_controller.py` with where they came from.
+`replay.py` runs SCC-L on any logged drive (it only needs the logged model), each drive in one piece, so drives with
+SCC-L off count too: slowdowns per hour by reason, phantoms (lowered, then driven straight with no braking, or
+overridden) and missed bends (over 2.3 m/s^2 with no slowdown before). After a refit, re-run `tune_profiles.py`.
 
 **Recommended settings with SCC-L.** ICBM on, Hold Set Speed on, SCC-L on, SCC-Map on once Romania's OSM data is
 downloaded, Speed Limit Assist with your offset, set speed at your highest wanted speed. Turn off the car's own

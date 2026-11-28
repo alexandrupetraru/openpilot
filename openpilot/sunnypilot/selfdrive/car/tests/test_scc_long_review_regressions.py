@@ -94,6 +94,7 @@ class TestSccLongReviewRegressions(OpenpilotTestCase):
     assert started is not None and started < 380., started  # bend B (420 m) slowed for, well before it
 
   def test_a_gentle_bend_never_hides_a_sharp_one(self):
+    alone = None
     for sweeper in (None, 175., 200.):
       def road(s, sweeper=sweeper):
         if 400. <= s <= 460.:
@@ -102,7 +103,11 @@ class TestSccLongReviewRegressions(OpenpilotTestCase):
           return 1. / sweeper
         return 0.
       loop = Loop(72, 72, road).drive(until_s=460.)
-      assert loop.peak_lat < 3.3, (sweeper, loop.peak_lat)  # was 8.75 with the R 175 m sweeper
+      alone = loop.peak_lat if alone is None else alone
+      # slowed for just as without the sweeper (was 8.75 m/s^2 with the R 175 m one). From 72 km/h this ACC (0.8 m/s^2)
+      # cannot reach the R 45 m bend's speed in the plan's 10 s: "Slow Down" comes 5 s and more ahead
+      assert loop.peak_lat <= alone + 0.1 and loop.peak_lat < 3.6, (sweeper, loop.peak_lat)
+      assert loop.alert_at is not None and 400. - loop.alert_at >= 5. * 72 / 3.6, (sweeper, loop.alert_at)
 
   def test_a_stop_ahead_at_speed_only_chimes(self):
     for b in (1.2, 1.8):

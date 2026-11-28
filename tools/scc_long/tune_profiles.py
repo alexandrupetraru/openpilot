@@ -20,7 +20,7 @@ Standard is never searched: it is SCC-L with no profile chosen (the default, an 
 scored as the reference. Relaxed and Aggressive are searched each on its own side of it: every value at least as calm
 (Relaxed) or as brisk (Aggressive) as Standard's.
 
-The plant's ACC constants are PROVISIONAL until fit_acc_plant.py has fitted them; re-run this after a fit.
+The plant's ACC constants come from fit_acc_plant.py (2026-11-28, one drive); re-run this after every refit.
 
   PYTHONPATH=/data/openpilot python tools/scc_long/tune_profiles.py --samples 300 --refine 200 --jobs 4 --out tune.json
 """

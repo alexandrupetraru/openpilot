@@ -10,7 +10,6 @@ constants, so these pin the logic: bends are slowed for in time and released aft
 press nothing, a lead keeps the set speed up, the driver's + wins, the distance button pauses, a motorway ramp too
 sharp for the ACC is announced early, and 10 km/h steps get the car's set speed down faster.
 """
-import math
 import random
 
 from opendbc.car.structs import car
@@ -198,15 +197,17 @@ class TestSccLongClosedLoop(OpenpilotTestCase):
     assert loop.peak_lat < 2.4 + 0.8, loop.peak_lat  # and the bend was slowed for all the same
 
   def test_fast_steps_lower_faster(self):
-    times = {}
+    # this ACC brakes gently (0.8 m/s^2), so the set speed mostly follows the car down slower than 1 km/h presses go:
+    # 10 km/h steps are for a slowdown that needs a big drop at once, here a motorway exit seen at 100 km/h
+    runs = {}
     for coarse in (False, True):
-      loop = Loop(87, 87, bend(450., 100., 70.), coarse=coarse)
-      loop.drive(until_s=450.)
-      target = math.floor(math.sqrt(2.4 * 70.) * CV.MS_TO_KPH) + 2
-      reached = next((i for i, (_, _, st) in enumerate(loop.trace) if st <= target), None)
-      times[coarse] = (reached, loop.car.presses, loop.car.coarse_presses)
-    assert times[True][2] > 0 and times[False][2] == 0
-    assert times[True][1] < times[False][1]
+      loop = Loop(100, 100, bend(450., 100., 60.), coarse=coarse)
+      loop.drive(until_s=452.)
+      entry = next(v for s, v, _ in loop.trace if s >= 450.)
+      runs[coarse] = (entry, loop.car.presses, loop.car.coarse_presses, loop.alert_at)
+    assert runs[True][2] > 0 and runs[False][2] == 0
+    assert runs[True][1] < runs[False][1] and runs[True][0] <= runs[False][0] + 0.5, runs
+    assert runs[True][3] is not None and runs[True][3] < 450. - 6. * 100 / 3.6  # and the driver is told to brake
 
   def test_every_profile_and_model_closed_loop(self):
     from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import long_controller as lc

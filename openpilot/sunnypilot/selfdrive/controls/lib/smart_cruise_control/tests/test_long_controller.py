@@ -152,6 +152,32 @@ class TestSccLong(OpenpilotTestCase):
     assert with_lead.lowest_kph is None or with_lead.lowest_kph >= 40 + lc.LEAD_MARGIN_KPH - 1
     assert without.lowest_kph is not None and without.lowest_kph < 47
 
+  def test_an_output_held_at_the_set_speed_never_flickers(self):
+    # logged 2026-11-27 (a 30 km/h set speed, a car ahead at ~23 km/h): a model slowdown held at the lead floor, which
+    # sat right at the set speed, flipped between 29 and nothing every frame. Each flip was a new event, which drops
+    # the driver's + veto, and a 1 km/h press back and forth
+    v = 36 * KPH
+    personalities = {log.LongitudinalPersonality.standard: lc.LEAD_MARGIN_KPH,
+                     log.LongitudinalPersonality.relaxed: lc.PROFILES[log.LongitudinalPersonality.relaxed].lead_margin_kph}
+    for personality, lead_margin in personalities.items():
+      d = Drive(36, ceiling_kph=30, personality=personality)
+      for _ in range(frames(2.)):  # a slowdown at a place on the road, driven toward
+        d.run(1, v_at=slowing(v, max(0., 1. - d.s / v), 20 * KPH, 3.))
+      assert d.c.active
+      first_id, flips, was = d.c.event_id, 0, True
+      for i in range(frames(10.)):
+        lead_v = (30. - lead_margin + 0.4 * math.sin(i * 1.7)) * KPH  # the lead floor hovering at the set speed
+        d.run(1, v_at=slowing(v, 0., 20 * KPH, 1.5), drive=False, lead=True, lead_d=27., lead_v=lead_v)
+        flips += d.c.active != was
+        was = d.c.active
+      assert flips <= 1 and d.c.event_id <= first_id + 1, (personality, flips, d.c.event_id - first_id)
+    # and an event starts only 2 km/h under the set speed: 1 km/h under it is not worth a press
+    d = Drive(36, ceiling_kph=30)
+    for _ in range(frames(3.)):
+      d.run(1, v_at=slowing(v, max(0., 1. - d.s / v), 20 * KPH, 1.5), lead=True, lead_d=27.,
+            lead_v=(29.2 - lc.LEAD_MARGIN_KPH) * KPH)
+    assert d.lowest_kph is None
+
   def test_blinker_blocks_a_new_slowdown_not_a_running_one(self):
     v = 80 * KPH
     d = Drive(80)
@@ -386,7 +412,7 @@ class TestSccLongProfiles(OpenpilotTestCase):
     for big in MODELS:
       for p in PERSONALITIES:
         d = Drive(50, big=big, personality=p)
-        for _ in range(frames(3.)):
+        for _ in range(frames(5.)):  # at a held speed: the set speed follows the car's own braking down in the car
           d.run(1, v_at=slowing(v, max(0., 4. - d.s / v), 0., 2.))
         assert d.c.stop_ahead
         expected = max(20., lc.profile_for(p).stop_target_kph - lc.ACC_GAP_BASE_KPH)  # held faster than the target

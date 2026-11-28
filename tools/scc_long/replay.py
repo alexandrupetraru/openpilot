@@ -16,6 +16,7 @@ event are what this measures well. The closed-loop tests use the fitted plant fo
 """
 import argparse
 import json
+import os
 import sys
 
 import numpy as np
@@ -82,6 +83,34 @@ def events(rec, out, reason):
   return evs, misses
 
 
+GAP_S = 30.  # a missing segment counts as this much time (SCC-L's state carries over it like a short stop)
+
+
+def drives_of(files):
+  """Each route's segments joined into one record, in order, with a continuous time: replaying segment by segment
+  would restart SCC-L every minute (no trust for its first frames, events cut at the boundary)."""
+  routes = {}
+  for f in files:
+    seg = os.path.basename(os.path.dirname(f))
+    route, _, n = seg.rpartition('--')
+    routes.setdefault(route or seg, []).append((int(n) if n.isdigit() else 0, f))
+  for route, segs in routes.items():
+    parts, off, prev = [], 0., None
+    for n, f in sorted(segs):
+      rec = load(f)
+      if len(rec['t']) < 2:
+        continue
+      if prev is not None and n != prev + 1:
+        off += GAP_S
+      rec = dict(rec)
+      rec['t'] = rec['t'] - rec['t'][0] + off
+      off = rec['t'][-1] + 0.05
+      parts.append(rec)
+      prev = n
+    if parts:
+      yield route, {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+
+
 def main():
   ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   ap.add_argument('paths', nargs='+')
@@ -90,14 +119,11 @@ def main():
   args = ap.parse_args()
   total = {'hours': 0., 'events': 0, 'phantoms': 0, 'misses': 0, 'by_reason': {}}
   drives = []
-  for f in rlogs(args.paths):
-    rec = load(f)
-    if len(rec['t']) < 2:
-      continue
+  for f, rec in drives_of(rlogs(args.paths)):
     out, reason = replay(rec, args.coarse)
     evs, misses = events(rec, out, reason)
     hours = float(np.sum(rec['enabled']) * 0.05 / 3600.)
-    drives.append({'rlog': f, 'engaged_h': round(hours, 3), 'events': evs, 'misses': misses})
+    drives.append({'route': f, 'engaged_h': round(hours, 3), 'events': evs, 'misses': misses})
     total['hours'] += hours
     total['events'] += len(evs)
     total['phantoms'] += sum(e['phantom'] for e in evs)

@@ -29,7 +29,8 @@ minute. So:
   the set speed follows the car down at the plan's timing rather than dropping at once, which the ACC would answer late
   and hard. The presses the cluster still needs before a lower set speed bites count as lag (L_eff).
 * Within an event the output only goes down; it rises when the demand has been RELEASE_KPH above it for RELEASE_S,
-  and then only as far as the next dip in the horizon. ICBM's 1.5 s restore delay applies after that.
+  and then only as far as the next dip in the horizon. ICBM's 1.5 s restore delay applies after that. At the driver's
+  set speed the same hysteresis: an event starts only RELEASE_KPH under it and ends at it only after the release time.
 * The driver wins: on the accelerator the current event is dropped until its point has passed.
 
 Driving Personality (Settings -> Toggles; on a stock-ACC car it has nothing else to tune) picks a profile (PROFILES):
@@ -39,7 +40,8 @@ planned deceleration, trust, lane changes, the speed and depth limits) are the s
 applied after the model, so it acts the same on the built-in model and on Jetlink's big model.
 
 The constants marked PROVISIONAL are starting values; tools/scc_long fits them to the owner's drive logs (stock ACC
-response, plan swing per horizon, braked curves) and the fitted values replace them with their provenance here.
+response, plan swing per horizon, braked curves) and the fitted values replace them with their provenance here. The
+stock ACC's response is fitted (2026-11-28, below); the rest was checked on that drive and kept (comments).
 """
 from dataclasses import dataclass, field
 import math
@@ -61,7 +63,10 @@ KPH = CV.KPH_TO_MS
 
 # --- horizon -----------------------------------------------------------------------------------------------------------
 T_MAX = 5.0       # s, the model term's horizon on the small model; PROVISIONAL (plan swing)
-T_MAX_BIG = 6.0   # s, on the big model (Jetlink): its 3-4 s reads like the small model's 2-3 s; PROVISIONAL
+T_MAX_BIG = 6.0   # s, on the big model (Jetlink): its 3-4 s reads like the small model's 2-3 s; PROVISIONAL. On the
+                  # owner's first drive (all big model) its plan swung more per horizon than the small one's (p90
+                  # 1.1 km/h per frame at 6 s), yet 4, 5 and 6 s gave the same phantoms; 6 s started the real slowdowns
+                  # earliest (up to 3.1 s before the driver braked)
 T_MAX_CURVE = 10.  # s: bends and stops over the whole plan, or a 70 -> 36 km/h bend is first seen needing 2.9 m/s^2.
                    # Far curvature reads low (zoompilot), which slows less, never more.
 V_KAPPA_MIN = 5.0  # m/s: curvature = yaw rate / plan speed, never divided by a plan that has nearly stopped
@@ -86,7 +91,9 @@ LANE_CHANGE_HOLD_S = 8.      # no new model slowdown this long after one (oncomi
 
 # --- curve term --------------------------------------------------------------------------------------------------------
 A_LAT_BP = [40. * KPH, 130. * KPH]
-A_LAT_V = [2.4, 1.8]     # m/s^2; PROVISIONAL (the owner's braked curves)
+A_LAT_V = [2.4, 1.8]     # m/s^2; PROVISIONAL (the owner's braked curves). The safety net: on the owner's snowy night
+                         # drive the model's own plan was under it in 96 % of bends and matched the driver's speed
+                         # there (39 / 39 km/h median), so the model term, not this, follows the road's conditions
 CURVE_PERSIST_NEAR_S = 0.3
 CURVE_PERSIST_FAR_S = 0.5
 
@@ -98,10 +105,16 @@ STOP_TARGET_KPH = 30.
 STOP_PERSIST_S = 1.0
 
 # --- stock ACC response (inverted to command the set speed) ------------------------------------------------------------
-ACC_LAG = 1.0              # s from a set speed change to the ACC's response; PROVISIONAL (fit_acc_plant)
-ACC_GAP_BASE_KPH = 4.      # set speed this far under vEgo only coasts; PROVISIONAL
-ACC_GAP_KPH_PER_MS2 = 12.  # each further m/s^2 of braking needs this much more gap; PROVISIONAL
-ACC_DECEL_CAP = 1.5        # m/s^2 the stock ACC gives for a lowered set speed; PROVISIONAL
+# Fitted 2026-11-28 to the owner's drive (route 94, 102 min, Cluj and surroundings at night on snow, up to 93 km/h): 42
+# engaged stretches with no pedal and no car within 80 m (15.5 min), the stock-ACC plant simulated on the logged set
+# speeds against the logged acceleration (rms 0.14 m/s^2, against 0.34 with the earlier guesses), bootstrapped over
+# the stretches: lag 0.2-0.3 s plus a 0.3-0.8 s drivetrain response, braking from a 0-1 km/h gap at 6-12 km/h per
+# m/s^2 up to 0.7-0.9 m/s^2. This ACC slows gently for a lowered set speed (the 5 clean drops of >= 8 km/h braked at
+# 0.6 m/s^2 median, 1.23 at most). Only 14 s of that braking was clean, and none over 72 km/h: refit with more drives.
+ACC_LAG = 1.0              # s from a set speed change to the ACC's response (lag + drivetrain; median 1.0 s to -0.2)
+ACC_GAP_BASE_KPH = 1.      # set speed this far under vEgo only coasts
+ACC_GAP_KPH_PER_MS2 = 8.   # each further m/s^2 of braking needs this much more gap
+ACC_DECEL_CAP = 0.8        # m/s^2 the stock ACC gives for a lowered set speed
 PRESS_RATE_KPH = 5.        # km/h per s: one 1 km/h press per 0.2 s
 PRESS_RATE_COARSE_KPH = 15.  # km/h per s with 10 km/h steps: taps confirmed one by one, the last 10 km/h by 1 km/h
 A_START = 0.3              # m/s^2: a term acts once its point needs this (Standard)
@@ -158,7 +171,9 @@ class Profile:
 # side of Standard, scored on reaching the profile's target lateral acceleration in bends (calm 2.0 -> 1.4 m/s^2 from
 # 40 to 130 km/h, brisk 3.0 -> 2.0) with no phantom press, no unwarned over-target bend, alerts, progress and presses;
 # checked on held-out bends and roads and on unseen mountain and motorway roads on both models. The stop target and the
-# margin over a lead are preferences, not tuned. Re-run the search after fit_acc_plant.py has fitted the ACC.
+# margin over a lead are preferences, not tuned. Re-searched on the fitted ACC (2026-11-28, 501 candidates each): the
+# best was no better on held-out roads (Relaxed 9.67 vs 9.69, only by taking bends faster than its calm target;
+# Aggressive 10.68 vs 10.63), so these stand, and pass every hard rule there. Re-run the search after each refit.
 PROFILES = {
   Personality.relaxed: Profile("relaxed", (2.2, 1.8), 0.23, 4.5, 5., 25., 0.9, 1.6),
   Personality.standard: Profile("standard", (A_LAT_V[0], A_LAT_V[1]), A_START, MIN_DROP_KPH, LEAD_MARGIN_KPH,
@@ -441,6 +456,8 @@ class SmartCruiseControlLong:
     self.event_dist = None
     self.event_frames = 0
     self.plan_consistent = True
+    self.ceiling_frames = 0   # frames the running event's output has been held at the ceiling
+    self.last_out = V_CRUISE_UNSET
 
     # published
     self.state = LongState.disabled
@@ -599,7 +616,7 @@ class SmartCruiseControlLong:
 
     outputs = {LongReason.model: v_model, LongReason.curve: v_curve, LongReason.stop: v_stop}
     reason = min(outputs, key=lambda k: outputs[k])
-    out = outputs[reason] if outputs[reason] < inp.ceiling else V_CRUISE_UNSET  # ICBM takes the min with the ceiling
+    out = self._under_ceiling(outputs[reason], inp.ceiling, prof)  # ICBM takes the min with the ceiling
     binding_term = {LongReason.model: self.model, LongReason.curve: self.curve, LongReason.stop: self.stop}[reason]
     cand = binding_term.candidate if out < V_CRUISE_UNSET else None
     self.reason = reason if out < V_CRUISE_UNSET else LongReason.none
@@ -629,6 +646,25 @@ class SmartCruiseControlLong:
                         inp.cluster - curve_start.target >= CURVE_AHEAD_KPH * KPH)
 
     self._publish(inp, cand, LongState.lowering if out < V_CRUISE_UNSET else LongState.enabled, lane_change, out, reason)
+
+  def _under_ceiling(self, best: float, ceiling: float, prof: Profile) -> float:
+    """The output, only while under the driver's ceiling, with hysteresis. A term held right at the ceiling (a lead
+    floor or a held speed equal to the set speed) would otherwise flip between a whole km/h under it and nothing
+    every frame: 1 km/h presses back and forth, and a new event each time, which drops the driver's + veto. So an event
+    starts only RELEASE_KPH under the ceiling, and ends at the ceiling only once it has stayed there for the profile's
+    release time, holding its last output (still under the ceiling) meanwhile."""
+    if best < V_CRUISE_UNSET and best <= ceiling - (0. if self.was_active else RELEASE_KPH * KPH):
+      if best < ceiling:
+        self.ceiling_frames = 0
+        self.last_out = best
+        return best
+    if self.was_active and best < V_CRUISE_UNSET and self.last_out < ceiling and \
+       self.ceiling_frames < frames(prof.release_s):
+      self.ceiling_frames += 1
+      return self.last_out
+    self.ceiling_frames = 0
+    self.last_out = V_CRUISE_UNSET
+    return V_CRUISE_UNSET
 
   def _hold_frozen(self, term: Term) -> float:
     """A running slowdown on an untrusted model: held as it is, never longer than MODEL_HOLD_MAX_S."""
