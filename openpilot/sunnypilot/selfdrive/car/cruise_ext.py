@@ -32,6 +32,10 @@ CAR_SYNC_FRAMES = 150  # 1.5 s at 100 Hz
 ICBM_PRESS_HOLDOFF_FRAMES = 30  # after ICBM itself presses a button, the car's next change is ours, not the driver's
 CAR_SYNC_PASSTHROUGH_BUTTONS = (ButtonType.setCruise, ButtonType.resumeCruise)  # accel/decel are handled in VCruiseHelper
 CRUISE_BUTTON_STUCK_FRAMES = 15 * 100  # 15 s at 100 Hz; a timer that never saw its release event is dropped
+# SCC-L only: after the ACC cancels (the driver braked), RES within this long brings back the driver's set speed
+# from before the cancel, not the one ICBM had lowered the car to
+CEILING_MEMORY_FRAMES = 60 * 100
+CEILING_DRIVER_BUTTONS = (ButtonType.accelCruise, ButtonType.decelCruise, ButtonType.setCruise)
 V_CRUISE_MAX = 145
 V_CRUISE_UNSET = 255
 
@@ -67,6 +71,14 @@ class VCruiseHelperSP:
     self.enable_button_timers = CRUISE_BUTTON_TIMER.copy()  # module-level dict; must not be aliased
     self.car_sync_frames = 0
     self.icbm_press_frames_left = 0
+
+    # SCC-L ceiling memory (longitudinalPlanSP.smartCruiseControl.longControl.available)
+    self.scc_long_available = False
+    self.ceiling_memory_kph = 0.
+    self.ceiling_memory_frames = 0
+    self.ceiling_restore_pending = False
+    self.ceiling_enabled_prev = False
+    self.ceiling_last_enable_button = None
 
     # Speed Limit Assist
     self.sla_state = SpeedLimitAssistState.disabled
@@ -152,7 +164,45 @@ class VCruiseHelperSP:
     if car_kph > 0 and abs(car_kph - self.v_cruise_kph) >= 0.5:
       self.v_cruise_kph = float(np.clip(round(car_kph, 1), V_CRUISE_MIN, V_CRUISE_MAX))
 
+  def update_ceiling_memory(self, CS: car.CarState, enabled: bool) -> None:
+    """SCC-L only, every frame before the set speed is updated. Braking cancels the ACC; while disengaged openpilot's
+    set speed mirrors the car's, which ICBM had lowered for the slowdown, and RES resumes that. Remember the driver's
+    set speed at the cancel (before this frame mirrors the car); a RES within CEILING_MEMORY_FRAMES brings it back
+    (apply_ceiling_memory) once the car's own resume has been adopted. SET engages at the current speed as always, and
+    any + / - / SET after the RES keeps the driver's choice. SCC-L and Speed Limit Assist still cap what ICBM does."""
+    if not (self.icbm_active and self.scc_long_available):
+      self.ceiling_memory_frames = 0
+      self.ceiling_restore_pending = False
+      self.ceiling_enabled_prev = enabled
+      return
+
+    if self.ceiling_enabled_prev and not enabled:
+      if self.v_cruise_initialized and self.v_cruise_kph > 0:
+        self.ceiling_memory_kph = self.v_cruise_kph
+        self.ceiling_memory_frames = CEILING_MEMORY_FRAMES
+      self.ceiling_last_enable_button = None
+    elif not enabled:
+      self.ceiling_memory_frames = max(0, self.ceiling_memory_frames - 1)
+      for b in CS.buttonEvents:
+        if b.pressed and b.type.raw in (ButtonType.resumeCruise, ButtonType.setCruise):
+          self.ceiling_last_enable_button = b.type.raw
+
+    if enabled and not self.ceiling_enabled_prev:
+      self.ceiling_restore_pending = self.ceiling_memory_frames > 0 and self.ceiling_last_enable_button == ButtonType.resumeCruise
+      self.ceiling_memory_frames = 0
+    elif self.ceiling_restore_pending and (not enabled or any(b.type.raw in CEILING_DRIVER_BUTTONS for b in CS.buttonEvents)):
+      self.ceiling_restore_pending = False
+    self.ceiling_enabled_prev = enabled
+
+  def apply_ceiling_memory(self) -> None:
+    """In the engaged branch after car sync: the remembered set speed comes back once the car's resume is adopted."""
+    if self.ceiling_restore_pending and self.car_sync_frames <= 0:
+      if self.ceiling_memory_kph > self.v_cruise_kph:
+        self.v_cruise_kph = float(np.clip(self.ceiling_memory_kph, self.v_cruise_min, V_CRUISE_MAX))
+      self.ceiling_restore_pending = False
+
   def update_speed_limit_assist(self, is_metric, LP_SP: custom.LongitudinalPlanSP) -> None:
+    self.scc_long_available = bool(LP_SP.smartCruiseControl.longControl.available)
     resolver = LP_SP.speedLimit.resolver
     self.has_speed_limit = resolver.speedLimitValid or resolver.speedLimitLastValid
     self.speed_limit_final_last = LP_SP.speedLimit.resolver.speedLimitFinalLast

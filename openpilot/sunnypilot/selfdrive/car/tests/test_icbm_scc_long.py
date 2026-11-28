@@ -1,0 +1,169 @@
+"""
+Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
+
+This file is part of sunnypilot and is licensed under the MIT License.
+See the LICENSE.md file in the root directory for more details.
+
+ICBM's SCC-L-only rules (they apply only while longitudinalPlanSP says SCC-L runs, so nothing changes with it off):
+  - SCC-L's target is one more limiter under the driver's set speed; 0 / unset never pull it down;
+  - the driver's + / RES during an SCC-L slowdown drops that slowdown until a new one starts;
+  - the distance button pauses ICBM for 3 s;
+  - 10 km/h steps are only asked for with the owner's setting, on a VW, in km/h;
+  - no raise on a plan that stopped arriving;
+  - after the driver brakes, RES brings back their set speed from before the cancel (VCruiseHelper).
+"""
+from opendbc.car.structs import car, CarStateIC
+from opendbc.car.volkswagen.values import VolkswagenFlags
+from openpilot.cereal import custom
+from openpilot.common.constants import CV
+from openpilot.common.test import OpenpilotTestCase
+from openpilot.selfdrive.car.cruise import VCruiseHelper
+from openpilot.sunnypilot.selfdrive.car.cruise_ext import CAR_SYNC_FRAMES
+from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.controller import (
+  IntelligentCruiseButtonManagement, GAP_ADJUST_FRAMES)
+from openpilot.sunnypilot.selfdrive.car.tests.test_icbm_hold_set_speed import FIRST_PRESS_FRAMES, UNSET, _Params, _cc, _cs, _lp_sp
+
+ButtonEvent = car.CarState.ButtonEvent
+ButtonType = car.CarState.ButtonEvent.Type
+SendButtonState = custom.IntelligentCruiseButtonManagement.SendButtonState
+
+
+def lp_long(long_kph=None, available=True, event_id=1, coarse=False, **kw):
+  lp = _lp_sp(**kw)
+  long = lp.smartCruiseControl.longControl
+  long.available = available
+  long.active = long_kph is not None
+  long.vTarget = UNSET if long_kph is None else long_kph * CV.KPH_TO_MS
+  long.eventId = event_id
+  long.coarseSteps = coarse
+  return lp
+
+
+def kph(v_ms):
+  return round(v_ms * CV.MS_TO_KPH, 3)  # the targets travel as Float32
+
+
+def press(t, pressed=True):
+  return [ButtonEvent(type=t, pressed=pressed)]
+
+
+class TestIcbmSccLong(OpenpilotTestCase):
+  def setup_method(self):
+    self.CP = car.CarParams(brand="volkswagen", pcmCruise=True, flags=int(VolkswagenFlags.MQB_EVO_GEN2))
+    self.icbm = IntelligentCruiseButtonManagement(self.CP, custom.CarParamsSP(pcmCruiseSpeed=False), params=_Params(True))
+
+  def run_icbm(self, lp, set_kph=70, cluster_kph=70, buttons=(), n=1, **kw):
+    for i in range(n):
+      self.icbm.run(_cs(set_kph, buttons if i == 0 else (), cluster_kph=cluster_kph), _cc(), lp, True, **kw)
+    return self.icbm.cruise_button
+
+  def test_target_is_one_more_limiter(self):
+    assert kph(self.icbm.limiter_target_ms(_cs(70), lp_long(50), False)) == 50
+    assert kph(self.icbm.limiter_target_ms(_cs(70), lp_long(80), False)) == 70  # never above the driver's
+    assert kph(self.icbm.limiter_target_ms(_cs(70), lp_long(None), False)) == 70
+    lp = lp_long(None)
+    lp.smartCruiseControl.longControl.vTarget = 0.  # an old message without the field
+    assert kph(self.icbm.limiter_target_ms(_cs(70), lp, False)) == 70
+    assert kph(self.icbm.limiter_target_ms(_cs(70), lp_long(55, assist_kph=50), False)) == 50
+
+  def test_lowers_to_the_target(self):
+    assert self.run_icbm(lp_long(50), n=FIRST_PRESS_FRAMES) == SendButtonState.decrease
+
+  def test_driver_plus_drops_the_slowdown_until_a_new_one(self):
+    lp = lp_long(50, event_id=7)
+    self.run_icbm(lp, n=FIRST_PRESS_FRAMES)
+    self.run_icbm(lp, buttons=press(ButtonType.accelCruise))
+    assert self.icbm.long_veto_event == 7
+    assert kph(self.icbm.limiter_target_ms(_cs(70), lp, False)) == 70
+    # a new slowdown is followed again
+    self.run_icbm(lp_long(50, event_id=8), buttons=press(ButtonType.accelCruise, False))
+    assert self.icbm.long_veto_event is None
+    assert kph(self.icbm.limiter_target_ms(_cs(70), lp_long(50, event_id=8), False)) == 50
+
+  def test_gap_button_pauses_icbm(self):
+    lp = lp_long(50)
+    self.run_icbm(lp, n=FIRST_PRESS_FRAMES)
+    self.run_icbm(lp, buttons=press(ButtonType.gapAdjustCruise))
+    self.run_icbm(lp, buttons=press(ButtonType.gapAdjustCruise, False))
+    assert self.run_icbm(lp, n=GAP_ADJUST_FRAMES - 10) == SendButtonState.none
+    assert self.run_icbm(lp, n=FIRST_PRESS_FRAMES + 20) == SendButtonState.decrease
+
+  def test_rules_off_without_scc_long(self):
+    lp = lp_long(None, available=False, vision_kph=50)
+    self.run_icbm(lp, n=FIRST_PRESS_FRAMES)
+    self.run_icbm(lp, buttons=press(ButtonType.gapAdjustCruise))
+    assert self.icbm.gap_adjust_frames == 0
+    assert self.run_icbm(lp, n=30) == SendButtonState.decrease
+    assert self.run_icbm(lp, plan_fresh=False) == SendButtonState.decrease
+
+  def test_fast_steps_only_with_the_setting_on_a_vw_in_kmh(self):
+    assert self.run_icbm(lp_long(50, coarse=True), n=FIRST_PRESS_FRAMES) == SendButtonState.decreaseCoarse
+    icbm = IntelligentCruiseButtonManagement(self.CP, custom.CarParamsSP(pcmCruiseSpeed=False), params=_Params(True))
+    for _ in range(FIRST_PRESS_FRAMES):
+      icbm.run(_cs(70), _cc(), lp_long(50, coarse=True), False)  # mph
+    assert icbm.cruise_button == SendButtonState.decrease
+    hyundai = car.CarParams(brand="hyundai", pcmCruise=True)
+    icbm = IntelligentCruiseButtonManagement(hyundai, custom.CarParamsSP(pcmCruiseSpeed=False), params=_Params(True))
+    for _ in range(FIRST_PRESS_FRAMES):
+      icbm.run(_cs(70), _cc(), lp_long(50, coarse=True), True)
+    assert icbm.cruise_button == SendButtonState.decrease
+    assert self.run_icbm(lp_long(50, coarse=False), n=5) == SendButtonState.decrease
+
+  def test_no_raise_on_a_stale_plan(self):
+    lp = lp_long(None)
+    self.run_icbm(lp, cluster_kph=50, n=FIRST_PRESS_FRAMES + 200, plan_fresh=False)
+    assert self.icbm.cruise_button == SendButtonState.none
+    assert self.run_icbm(lp, cluster_kph=50, n=FIRST_PRESS_FRAMES + 200) == SendButtonState.increase
+
+
+class TestCeilingMemory(OpenpilotTestCase):
+  def setup_method(self):
+    self.CP = car.CarParams(pcmCruise=True)
+    self.helper = VCruiseHelper(self.CP, custom.CarParamsSP(pcmCruiseSpeed=False))
+    self.CS_IC = CarStateIC()
+
+  def step(self, car_kph, buttons=(), enabled=True, n=1, available=True):
+    lp = custom.LongitudinalPlanSP()
+    lp.smartCruiseControl.longControl.available = available
+    for i in range(n):
+      v = car_kph * CV.KPH_TO_MS
+      CS = car.CarState(cruiseState={"available": True, "enabled": enabled, "speed": v, "speedCluster": v})
+      CS.buttonEvents = list(buttons) if i == 0 else []
+      self.helper.update_speed_limit_assist(True, lp)
+      self.helper.update_v_cruise(CS, self.CS_IC, enabled=enabled, is_metric=True)
+    return round(self.helper.v_cruise_kph, 1)
+
+  def brake_and_resume(self, button=ButtonType.resumeCruise, available=True, wait=10):
+    self.step(90, enabled=False, n=2, available=available)
+    self.step(90, n=3, available=available)      # engaged at 90: the driver's set speed
+    assert self.step(90, n=5, available=available) == 90
+    self.step(60, n=5, available=available)       # ICBM lowered the car to 60 for a bend; openpilot's stays 90
+    self.step(60, enabled=False, n=wait, available=available)  # the driver brakes: the ACC cancels
+    self.step(60, press(button), enabled=False, available=available)
+    self.step(60, press(button, False), enabled=False, available=available)
+    return self.step(60, n=CAR_SYNC_FRAMES + 10, available=available)
+
+  def test_resume_brings_back_the_drivers_set_speed(self):
+    assert self.brake_and_resume() == 90
+
+  def test_set_engages_at_the_cars_speed_as_always(self):
+    assert self.brake_and_resume(ButtonType.setCruise) == 60
+
+  def test_off_without_scc_long(self):
+    assert self.brake_and_resume(available=False) == 60
+
+  def test_forgotten_after_a_minute(self):
+    assert self.brake_and_resume(wait=6100) == 60
+
+  def test_a_driver_press_after_resume_keeps_theirs(self):
+    self.brake_and_resume()
+    self.step(90, enabled=False, n=2)
+    self.step(90, n=3)
+    self.step(60, n=5)
+    self.step(60, enabled=False, n=10)
+    self.step(60, press(ButtonType.resumeCruise), enabled=False)
+    self.step(60, press(ButtonType.resumeCruise, False), enabled=False)
+    self.step(60, n=20)
+    self.step(60, press(ButtonType.decelCruise))
+    self.step(50, press(ButtonType.decelCruise, False))
+    assert self.step(50, n=CAR_SYNC_FRAMES + 10) == 50

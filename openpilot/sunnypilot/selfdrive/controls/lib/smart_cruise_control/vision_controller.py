@@ -183,6 +183,13 @@ class SmartCruiseControlVision:
 
     return a_target
 
+  def disable(self) -> None:
+    """SCC-L replaces vision on this drive: idle, its param untouched, so it comes back as it was with SCC-L off."""
+    self.state = VisionState.disabled
+    self.is_enabled = self.is_active = False
+    self.output_v_target = V_CRUISE_UNSET
+    self.output_a_target = 0.
+
   def update(self, sm: messaging.SubMaster, long_enabled: bool, long_override: bool, v_ego: float, a_ego: float,
              v_cruise_setpoint: float) -> None:
     self.long_enabled = long_enabled

@@ -8,7 +8,7 @@ See the LICENSE.md file in the root directory for more details.
 from openpilot.cereal import messaging, custom
 from opendbc.car import structs
 from openpilot.common.constants import CV
-from openpilot.selfdrive.car.cruise import V_CRUISE_MAX
+from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.sunnypilot.selfdrive.controls.lib.dec.dec import DynamicExperimentalController
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_alerts_helper import E2EAlertsHelper
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.smart_cruise_control import SmartCruiseControl
@@ -28,7 +28,7 @@ class LongitudinalPlannerSP:
     self.dec = DynamicExperimentalController(CP, mpc)
     # stock ACC driven by ICBM: the camera may veto a map target its near field sees as a straight road
     icbm = not CP.openpilotLongitudinalControl and CP.pcmCruise and not CP_SP.pcmCruiseSpeed
-    self.scc = SmartCruiseControl(camera_gate=icbm)
+    self.scc = SmartCruiseControl(camera_gate=icbm, long_available=icbm)
     self.resolver = SpeedLimitResolver()
     self.sla = SpeedLimitAssist(CP, CP_SP)
     self.generation = int(model_bundle.generation) if (model_bundle := get_active_bundle()) else None
@@ -70,6 +70,9 @@ class LongitudinalPlannerSP:
       LongitudinalPlanSource.sccMap: (self.scc.map.output_v_target, self.scc.map.output_a_target),
       LongitudinalPlanSource.speedLimitAssist: (self.sla.output_v_target, self.sla.output_a_target),
     }
+    if self.scc.long_active_mode:
+      targets[LongitudinalPlanSource.sccLong] = (self.scc.long.output_v_target, self.scc.long.output_a_target)
+      self.scc.long.add_events(self.events_sp)
 
     self.source = min(targets, key=lambda k: targets[k][0])
     self.output_v_target, self.output_a_target = targets[self.source]
@@ -117,6 +120,30 @@ class LongitudinalPlannerSP:
     sccMap.active = self.scc.map.is_active
     sccMap.cameraVeto = self.scc.map.camera_veto
     sccMap.targetDistance = float(self.scc.map.target_distance)
+    # SCC-L (stock ACC + ICBM, toggle on): unset and unavailable otherwise
+    sccLong = smartCruiseControl.longControl
+    sccLong.vTarget = float(V_CRUISE_UNSET)
+    sccLong.vModel = sccLong.vCurve = float(V_CRUISE_UNSET)
+    if self.scc.long_active_mode:
+      long = self.scc.long
+      sccLong.available = True
+      sccLong.state = long.state
+      sccLong.enabled = long.enabled
+      sccLong.active = long.active
+      sccLong.vTarget = float(long.output_v_target)
+      sccLong.aTarget = float(long.output_a_target)
+      sccLong.reason = long.reason
+      sccLong.vModel = float(long.v_model)
+      sccLong.vCurve = float(long.v_curve)
+      sccLong.leadFloor = float(long.lead_floor)
+      sccLong.requiredDecel = float(long.required_decel)
+      sccLong.targetDistance = float(long.target_distance)
+      sccLong.maxPredLatAccel = float(long.max_pred_lat_accel)
+      sccLong.trusted = long.trusted
+      sccLong.suppressed = long.suppressed
+      sccLong.eventId = long.event_id
+      sccLong.stopAhead = long.stop_ahead
+      sccLong.coarseSteps = long.coarse_steps
 
     # Speed Limit
     speedLimit = longitudinalPlanSP.speedLimit

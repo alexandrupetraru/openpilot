@@ -42,6 +42,8 @@ struct IntelligentCruiseButtonManagement {
     none @0;
     increase @1;
     decrease @2;
+    increaseCoarse @3;  # SCC-L fast steps: one tap up to the next multiple of 10 (VW rocker GRA_Tip_Hoch)
+    decreaseCoarse @4;  # SCC-L fast steps: one tap down to the next multiple of 10 (VW rocker GRA_Tip_Runter)
   }
 }
 
@@ -219,6 +221,7 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
   struct SmartCruiseControl {
     vision @0 :Vision;
     map @1 :Map;
+    longControl @2 :LongControl;
 
     struct Vision {
       state @0 :VisionState;
@@ -238,6 +241,42 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
       active @4 :Bool;
       cameraVeto @5 :Bool;         # stock ACC + ICBM: the camera's near field saw a straight road at the map's point
       targetDistance @6 :Float32;  # m to the map's limiting point, 0 without one
+    }
+
+    # SCC-L, stock ACC + ICBM cars only: the driving model's plan lowers the car's set speed (long_controller.py)
+    struct LongControl {
+      state @0 :LongState;
+      available @1 :Bool;           # SCC-L is on for this drive: ICBM applies its SCC-L-only rules
+      enabled @2 :Bool;
+      active @3 :Bool;              # lowering the target now
+      vTarget @4 :Float32;          # m/s, V_CRUISE_UNSET (255) while not lowering
+      aTarget @5 :Float32;
+      reason @6 :LongReason;
+      vModel @7 :Float32;           # m/s, the model term's demand, 255 when idle
+      vCurve @8 :Float32;           # m/s, the curve term's demand, 255 when idle
+      leadFloor @9 :Float32;        # m/s, the model term is kept at or above this behind a lead, 0 without one
+      requiredDecel @10 :Float32;   # m/s^2, what the binding point needs from the car
+      targetDistance @11 :Float32;  # m to the binding point, 0 without one
+      maxPredLatAccel @12 :Float32; # m/s^2 over the horizon
+      trusted @13 :Bool;            # the model has run long enough on the same model (Jetlink swaps reset it)
+      suppressed @14 :Bool;         # the model term is blocked (lane change, overtake, untrusted, over its speed cap)
+      eventId @15 :UInt32;          # changes with every new lowering event
+      stopAhead @16 :Bool;          # the model plans to stop with no car ahead
+      coarseSteps @17 :Bool;        # ICBM may use 10 km/h steps (owner setting, after the on-car test)
+    }
+
+    enum LongState {
+      disabled @0;
+      enabled @1;     # running, nothing to lower
+      lowering @2;    # holding the target under the ceiling
+      overriding @3;  # driver on the accelerator
+    }
+
+    enum LongReason {
+      none @0;
+      model @1;   # the model plans to slow down
+      curve @2;   # a bend's speed at the lateral-acceleration limit
+      stop @3;    # the model plans to stop
     }
 
     enum VisionState {
@@ -302,6 +341,7 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
     sccVision @1;
     sccMap @2;
     speedLimitAssist @3;
+    sccLong @4;
   }
 
   struct E2eAlerts {
@@ -358,6 +398,9 @@ struct OnroadEventSP @0xda96579883444c35 {
     bigModelReady @25;
     bigModelAvailable @26;  # Jetlink: the big model is ready, re-engage to switch
     bigModelLinkLost @27;   # Jetlink: big model lost while in control, the built-in model drives on
+    sccLongSlowDown @28;    # SCC-L: the road ahead needs more braking than the stock ACC gives
+    sccLongStopAhead @29;   # SCC-L: the model plans to stop with no car ahead; the driver brakes
+    sccLongCurveAhead @30;  # SCC-L: re-engaged with a set speed far above a bend ahead
   }
 }
 

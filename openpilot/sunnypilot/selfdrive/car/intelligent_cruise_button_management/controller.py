@@ -37,6 +37,12 @@ RESTORE_DELAY_FRAMES = int(1.5 / DT_CTRL)
 # under a target it had already been allowed to follow (logged: a quarter of every pick-up spent waiting).
 RESTORE_DROP_TOLERANCE = 2
 
+# SCC-L only (longitudinalPlanSP.smartCruiseControl.longControl.available): pause after the distance button, whose
+# open menu can turn a rocker tap into a gap change
+GAP_ADJUST_FRAMES = int(3.0 / DT_CTRL)
+# SCC-L only: never raise on a plan older than this (plannerd publishes at 20 Hz)
+PLAN_STALE_FRAMES = int(0.5 / DT_CTRL)
+
 ALLOWED_SPEED_THRESHOLD = 1.8  # m/s, ~4 MPH
 HYST_GAP = 0.0  # currently disabled; TODO-SP: might need to be brand-specific
 INACTIVE_TIMER = 0.4
@@ -45,6 +51,12 @@ INACTIVE_TIMER = 0.4
 SEND_BUTTONS = {
   State.increasing: SendButtonState.increase,
   State.decreasing: SendButtonState.decrease,
+}
+# SCC-L fast steps: the same presses, with 10 km/h steps allowed; the car interface picks a step per press, one that
+# lands at or short of the target
+SEND_BUTTONS_COARSE = {
+  State.increasing: SendButtonState.increaseCoarse,
+  State.decreasing: SendButtonState.decreaseCoarse,
 }
 
 
@@ -62,6 +74,12 @@ class IntelligentCruiseButtonManagement:
     self.v_target_peak = 0  # the highest target since the last drop, for RESTORE_DROP_TOLERANCE
     # set by selfdrived for the seconds after the Jetlink big model is lost while in control: lower, never raise
     self.raise_hold = False
+    # SCC-L (the driving model lowers the set speed): its rules here apply only while the planner says it runs
+    self.long_available = False
+    self.long_coarse = False
+    self.long_veto_event = None  # the SCC-L slowdown the driver overrode with + / RES: ignored until a new one
+    self.gap_adjust_frames = 0
+    self.plan_fresh = True
     self.read_params()
 
     self.v_target = 0
@@ -89,12 +107,38 @@ class IntelligentCruiseButtonManagement:
       return CS.cruiseState.speedCluster  # nothing valid to track: hold whatever the car has
     scc = LP_SP.smartCruiseControl
     # inactive limiters publish the V_CRUISE_UNSET sentinel; a 0 (message not received yet) must never pull the set speed down
-    limits = [v for v in (scc.vision.vTarget, scc.map.vTarget, LP_SP.speedLimit.assist.vTarget) if v > 0]
+    long_target = 0. if self.long_vetoed(scc.longControl) else scc.longControl.vTarget
+    limits = [v for v in (scc.vision.vTarget, scc.map.vTarget, LP_SP.speedLimit.assist.vTarget, long_target) if v > 0]
     return min([min(CS.vCruise, V_CRUISE_MAX) * CV.KPH_TO_MS] + limits)
+
+  def long_vetoed(self, long) -> bool:
+    return self.long_veto_event is not None and long.active and long.eventId == self.long_veto_event
+
+  def update_long(self, CS: car.CarState, LP_SP: custom.LongitudinalPlanSP) -> None:
+    """SCC-L's rules: the driver's + / RES during an SCC-L slowdown drops it until a new one starts; the distance
+    button pauses ICBM for GAP_ADJUST_FRAMES."""
+    long = LP_SP.smartCruiseControl.longControl
+    self.long_available = bool(long.available)
+    self.long_coarse = self.long_available and bool(long.coarseSteps) and self.is_metric and self.CP.brand == "volkswagen"
+    if not self.long_available:
+      self.long_veto_event = None
+      self.gap_adjust_frames = 0
+      return
+    if self.long_veto_event is not None and not self.long_vetoed(long):
+      self.long_veto_event = None
+    for b in CS.buttonEvents:
+      if b.type == ButtonType.gapAdjustCruise:
+        self.gap_adjust_frames = GAP_ADJUST_FRAMES
+      elif b.pressed and b.type in (ButtonType.accelCruise, ButtonType.resumeCruise) and long.active:
+        self.long_veto_event = long.eventId
+    if self.gap_adjust_frames > 0 and not any(b.type == ButtonType.gapAdjustCruise for b in CS.buttonEvents):
+      self.gap_adjust_frames -= 1
 
   @property
   def restore_allowed(self) -> bool:
     if self.raise_hold:
+      return False
+    if self.long_available and not self.plan_fresh:
       return False
     return not self.hold_set_speed or self.raise_frames >= RESTORE_DELAY_FRAMES
 
@@ -166,7 +210,7 @@ class IntelligentCruiseButtonManagement:
         self.pre_active_timer = int(INACTIVE_TIMER / DT_CTRL)
         self.state = State.preActive
 
-    send_button = SEND_BUTTONS.get(self.state, SendButtonState.none)
+    send_button = (SEND_BUTTONS_COARSE if self.long_coarse else SEND_BUTTONS).get(self.state, SendButtonState.none)
 
     return send_button
 
@@ -183,15 +227,17 @@ class IntelligentCruiseButtonManagement:
 
     moving = CS.vEgo >= STANDSTILL_SPEED and not CS.cruiseState.standstill
 
-    self.is_ready = ready and moving and not button_pressed and self.driver_adjust_frames == 0
+    self.is_ready = ready and moving and not button_pressed and self.driver_adjust_frames == 0 and self.gap_adjust_frames == 0
 
   def run(self, CS: car.CarState, CC: car.CarControl, LP_SP: custom.LongitudinalPlanSP, is_metric: bool, force_decel: bool = False,
-          hold_raise: bool = False) -> None:
+          hold_raise: bool = False, plan_fresh: bool = True) -> None:
     if self.CP_SP.pcmCruiseSpeed:
       return
 
     self.is_metric = is_metric
     self.raise_hold = hold_raise
+    self.plan_fresh = plan_fresh
+    self.update_long(CS, LP_SP)
 
     self.update_calculations(CS, LP_SP, force_decel)
     self.update_readiness(CS, CC)

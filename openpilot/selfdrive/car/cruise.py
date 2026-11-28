@@ -59,6 +59,8 @@ class VCruiseHelper(VCruiseHelperSP):
     self.get_minimum_set_speed(is_metric)
 
     _enabled = self.update_enabled_state(CS, enabled)
+    if self.icbm_active:
+      self.update_ceiling_memory(CS, _enabled and CS.cruiseState.available)
 
     if CS.cruiseState.available:
       if not self.CP.pcmCruise or (not self.CP_SP.pcmCruiseSpeed and _enabled):
@@ -68,6 +70,7 @@ class VCruiseHelper(VCruiseHelperSP):
         if self.icbm_active:
           self.note_driver_buttons(CS)
           self.sync_v_cruise_with_car(CS, icbm_send_button)
+          self.apply_ceiling_memory()
         self.update_speed_limit_assist_v_cruise_non_pcm()
         self._apply_curve_speed_cap()
         self.v_cruise_cluster_kph = self.v_cruise_kph

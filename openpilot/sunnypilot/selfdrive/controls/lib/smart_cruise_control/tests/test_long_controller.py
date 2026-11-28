@@ -1,0 +1,247 @@
+"""
+Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
+
+This file is part of sunnypilot and is licensed under the MIT License.
+See the LICENSE.md file in the root directory for more details.
+
+SCC-L's demand on synthetic model plans (long_controller.py). The car drives through a fixed road at a set speed here
+(no ACC in the loop: that is test_icbm_scc_long_scenarios.py); what is pinned is what SCC-L asks for and when.
+"""
+import math
+
+from openpilot.cereal import log
+from openpilot.common.realtime import DT_MDL
+from openpilot.common.test import OpenpilotTestCase
+from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.camera_gate import TRUST_FRAMES
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import long_controller as lc
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.long_controller import (
+  KPH, LongInputs, LongReason, LongState, SmartCruiseControlLong, frames)
+
+T = [10. * (i / 32) ** 2 for i in range(33)]  # ModelConstants.T_IDXS
+LaneChangeState = log.LaneChangeState
+
+
+def road_plan(v_ego, s, curvature=lambda s: 0., v_at=None):
+  """A plan from position s on a road: speed v_at(t) (default: holds v_ego), yaw rate from the road's curvature."""
+  v_at = v_at or (lambda t: v_ego)
+  v = [max(v_at(t), 0.) for t in T]
+  x = [0.]
+  for i in range(1, len(T)):
+    x.append(x[-1] + 0.5 * (v[i] + v[i - 1]) * (T[i] - T[i - 1]))
+  rate = [curvature(s + xi) * vi for xi, vi in zip(x, v, strict=True)]
+  return {"t": T, "x": x, "v": v, "rate_z": rate}
+
+
+def bend(start, length, radius):
+  return lambda s: 1. / radius if start <= s <= start + length else 0.
+
+
+class Drive:
+  """The car at a held speed through a road; SCC-L runs at 20 Hz."""
+
+  def __init__(self, v_kph, ceiling_kph=None, trusted=True, **kw):
+    self.c = SmartCruiseControlLong()
+    self.v = v_kph * KPH
+    self.ceiling = (ceiling_kph or v_kph) * KPH
+    self.s = 0.
+    self.kw = kw
+    self.outputs = []
+    if trusted:
+      for _ in range(TRUST_FRAMES + 1):
+        self.c.update(self.inputs(road_plan(self.v, 0.), long_enabled=False))
+
+  def inputs(self, plan, **over):
+    kw = dict(long_enabled=True, v_ego=self.v, cluster=self.ceiling, ceiling=self.ceiling, model_ok=True, **plan)
+    kw.update(self.kw)
+    kw.update(over)
+    return LongInputs(**kw)
+
+  def run(self, n, curvature=lambda s: 0., v_at=None, drive=True, **over):
+    for _ in range(n):
+      self.c.update(self.inputs(road_plan(self.v, self.s, curvature, v_at), **over))
+      self.outputs.append(self.c.output_v_target if self.c.active else None)
+      if drive:
+        self.s += self.v * DT_MDL
+    return self.c
+
+  @property
+  def lowest_kph(self):
+    vals = [o for o in self.outputs if o is not None]
+    return min(vals) / KPH if vals else None
+
+
+def slowing(v_ego, from_t, to_v, decel):
+  """A plan that holds v_ego until from_t, then slows at decel to to_v."""
+  return lambda t: v_ego if t <= from_t else max(to_v, v_ego - decel * (t - from_t))
+
+
+class TestSccLong(OpenpilotTestCase):
+  def test_idle_when_disengaged(self):
+    d = Drive(50)
+    d.run(100, long_enabled=False)
+    assert d.c.state == LongState.disabled and not d.c.active and d.c.output_v_target == V_CRUISE_UNSET
+
+  def test_steady_straight_never_lowers(self):
+    for v in (50, 90, 130):
+      d = Drive(v)
+      d.run(frames(120.))
+      assert d.lowest_kph is None, v
+
+  def test_cruise_drift_never_lowers(self):
+    # the model planning a few km/h under the current speed (its cruise preference) is not a slowdown
+    for v in (50, 80):
+      d = Drive(v)
+      d.run(frames(60.), v_at=lambda t, v=v: v * KPH - 0.3 * t)
+      assert d.lowest_kph is None, v
+
+  def test_model_speed_bias_is_anchored(self):
+    for bias in (-2., 2.):
+      d = Drive(60)
+      d.run(frames(30.), v_at=lambda t, b=bias: 60 * KPH + b)
+      assert d.lowest_kph is None, bias
+
+  def test_brief_dip_is_ignored_a_lasting_one_followed(self):
+    v = 60 * KPH
+    dip = slowing(v, 1., 40 * KPH, 1.2)
+    d = Drive(60)
+    d.run(frames(0.3), v_at=dip)
+    d.run(frames(5.))
+    assert d.lowest_kph is None
+    # the same slowdown held: the plan's point stays where it is on the road as the car drives toward it
+    d = Drive(60)
+    for _ in range(frames(1.5)):
+      d.run(1, v_at=slowing(v, max(0., 1. - (d.s / v)), 40 * KPH, 1.2))
+    assert d.lowest_kph is not None and d.lowest_kph < 60 and d.c.reason == LongReason.model
+
+  def test_a_dip_that_jumps_or_stays_ahead_never_starts(self):
+    v = 60 * KPH
+    d = Drive(60)
+    for i in range(frames(5.)):
+      d.run(1, v_at=slowing(v, 1. if i % 2 else 3., 40 * KPH, 1.2))  # jumps 2 s back and forth
+    assert d.lowest_kph is None
+    d = Drive(60)
+    d.run(frames(5.), v_at=slowing(v, 2., 40 * KPH, 1.2))  # always 2 s ahead however far the car drives
+    assert d.lowest_kph is None
+
+  def test_city_bend_target_is_the_lateral_limit(self):
+    d = Drive(50)
+    d.run(frames(20.), curvature=bend(150., 80., 44.))
+    v_bend = math.sqrt(lc.a_lat_limit(10.) / (1. / 44.))
+    assert d.lowest_kph is not None and abs(d.lowest_kph - math.floor(v_bend / KPH)) <= 1
+    assert d.c.reason in (LongReason.curve, LongReason.none)
+
+  def test_bend_held_while_driven_then_released(self):
+    d = Drive(40, ceiling_kph=50)
+    held = []
+    for _ in range(frames(30.)):
+      d.run(1, curvature=bend(100., 60., 30.))
+      if 100. <= d.s <= 160.:
+        held.append(d.c.active)
+    assert held and all(held)      # never released inside the bend
+    assert not d.c.active          # released after it
+
+  def test_lead_floor_keeps_up_with_traffic(self):
+    v = 60 * KPH
+    plan = slowing(v, 0.5, 40 * KPH, 1.5)
+    with_lead, without = Drive(60, ceiling_kph=70), Drive(60, ceiling_kph=70)
+    for _ in range(frames(3.)):
+      with_lead.run(1, v_at=plan, drive=False, lead=True, lead_d=30., lead_v=40 * KPH)
+      without.run(1, v_at=slowing(v, max(0., 0.5 - without.s / v), 40 * KPH, 1.5))
+    assert with_lead.lowest_kph is None or with_lead.lowest_kph >= 40 + lc.LEAD_MARGIN_KPH - 1
+    assert without.lowest_kph is not None and without.lowest_kph < 47
+
+  def test_blinker_blocks_a_new_slowdown_not_a_running_one(self):
+    v = 80 * KPH
+    d = Drive(80)
+    for _ in range(frames(2.)):
+      d.run(1, v_at=slowing(v, max(0., 1. - d.s / v), 55 * KPH, 1.2), left_blinker=True)
+    assert d.lowest_kph is None and d.c.suppressed
+    d = Drive(80)
+    for _ in range(frames(1.)):
+      d.run(1, v_at=slowing(v, max(0., 1. - d.s / v), 55 * KPH, 1.2))
+    assert d.c.active
+    for _ in range(frames(1.)):  # the same slowdown, now with the blinker on
+      d.run(1, v_at=slowing(v, max(0., 1. - d.s / v), 55 * KPH, 1.2), left_blinker=True)
+    assert d.c.active
+
+  def test_untrusted_model_freezes_the_model_term_curve_still_works(self):
+    v = 60 * KPH
+    d = Drive(60)
+    for _ in range(frames(1.)):
+      d.run(1, v_at=slowing(v, max(0., 1. - d.s / v), 40 * KPH, 1.2))
+    frozen = d.c.output_v_target
+    assert d.c.active
+    d.run(frames(1.), v_at=lambda t: v + 5., big=True)  # a Jetlink swap: history reset
+    assert d.c.active and d.c.output_v_target == frozen and not d.c.trusted
+    # a model never trusted still slows for a bend
+    d = Drive(50, trusted=False)
+    d.run(frames(15.), curvature=bend(150., 80., 44.))
+    assert d.lowest_kph is not None
+
+  def test_accelerator_drops_the_event_until_its_point_has_passed(self):
+    d = Drive(60)
+    road = bend(200., 40., 40.)
+    d.run(frames(4.), curvature=road)
+    assert d.c.active
+    d.run(frames(0.5), curvature=road, long_override=True)
+    assert not d.c.active and d.c.state == LongState.overriding
+    while d.s < 200.:
+      d.run(1, curvature=road)
+      assert not d.c.active
+    d.run(frames(10.))
+    road2 = bend(d.s + 150., 40., 40.)
+    d.run(frames(8.), curvature=road2)
+    assert d.c.active  # the next bend is followed again
+
+  def test_never_under_the_acc_floor(self):
+    d = Drive(40)
+    d.run(frames(20.), curvature=bend(120., 30., 10.))  # a hairpin's speed is under 20 km/h
+    assert d.lowest_kph is not None and d.lowest_kph >= 20 - 1e-6
+
+  def test_stop_lowers_under_70_and_only_chimes_over(self):
+    for v_kph, lowers in ((50, True), (100, False)):
+      v = v_kph * KPH
+      d = Drive(v_kph)
+      chimed = False
+      for _ in range(frames(3.)):
+        d.run(1, v_at=slowing(v, max(0., 4. - d.s / v), 0., 2. if v_kph < 70 else 3.5))
+        chimed |= d.c.stop_ahead
+      assert chimed, v_kph
+      assert (d.lowest_kph is not None) == lowers, v_kph
+      if lowers:
+        assert d.lowest_kph >= lc.STOP_TARGET_KPH - 1
+    # a car close ahead is what the model stops for: the radar follows it, no chime
+    d = Drive(50)
+    d.run(frames(3.), v_at=slowing(50 * KPH, 2., 0., 2.), drive=False, lead=True, lead_d=25., lead_v=0.)
+    assert not d.c.stop_ahead and d.lowest_kph is None
+
+  def test_unreadable_plans(self):
+    d = Drive(50)
+    for plan in ({"t": [], "x": [], "v": [], "rate_z": []},
+                 {"t": T, "x": [math.nan] * 33, "v": [14.] * 33, "rate_z": [0.] * 33}):
+      d.c.update(d.inputs(plan))
+      assert not d.c.active
+
+  def test_model_only_slowdown_never_holds_the_car_down(self):
+    v = 60 * KPH
+    d = Drive(60)
+    for _ in range(frames(1.5)):
+      d.run(1, v_at=slowing(v, max(0., 1. - d.s / v), 45 * KPH, 1.2))
+    assert d.c.active
+    d.v = 46 * KPH
+    d.run(frames(lc.MODEL_HOLD_MAX_S + lc.RELEASE_S + 1.), v_at=lambda t: 46 * KPH)  # flat: content here
+    assert not d.c.active
+
+  def test_each_slowdown_is_a_new_event(self):
+    d = Drive(50)
+    d.run(frames(15.), curvature=bend(120., 40., 40.))
+    first = d.c.event_id
+    d.run(frames(10.))
+    d.run(frames(15.), curvature=bend(d.s + 120., 40., 40.))
+    assert d.c.event_id == first + 1
+
+  def test_lane_change_states(self):
+    d = Drive(40)
+    d.run(1, lane_change_state=LaneChangeState.laneChangeStarting)
+    assert d.c.suppressed

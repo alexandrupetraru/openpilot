@@ -30,7 +30,7 @@ from openpilot.sunnypilot.mads.mads import ModularAssistiveDrivingSystem
 from openpilot.sunnypilot import get_sanitize_int_param
 from openpilot.sunnypilot.selfdrive.car.car_specific import CarSpecificEventsSP
 from openpilot.sunnypilot.selfdrive.car.cruise_helpers import CruiseHelper
-from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.controller import IntelligentCruiseButtonManagement
+from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.controller import IntelligentCruiseButtonManagement, PLAN_STALE_FRAMES
 from openpilot.sunnypilot.selfdrive.selfdrived.button_state_tracker import ButtonStateTracker
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.selfdrive.selfdrived.jetlink_events import JetlinkEvents
@@ -552,8 +552,10 @@ class SelfdriveD(CruiseHelper):
 
     # for the seconds after the Jetlink big model is lost while in control, the built-in model is re-learning the
     # road from a reset history: ICBM may lower the set speed then but never raise it
+    # SCC-L only: ICBM never raises on a plan that stopped arriving
+    plan_fresh = self.sm.frame - self.sm.recv_frame['longitudinalPlanSP'] <= PLAN_STALE_FRAMES
     self.icbm.run(CS, self.sm['carControl'], self.sm['longitudinalPlanSP'], self.is_metric, force_decel=self.sm['controlsState'].forceDecel,
-                  hold_raise=self.jetlink_events.link_lost)
+                  hold_raise=self.jetlink_events.link_lost, plan_fresh=plan_fresh)
 
   def data_sample(self):
     _car_state = messaging.recv_one(self.car_state_sock)

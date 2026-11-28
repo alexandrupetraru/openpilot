@@ -280,4 +280,30 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       AlertStatus.userPrompt, AlertSize.mid,
       Priority.MID, VisualAlert.steerRequired, AudibleAlert.warningSoft, .2),
   },
+
+  # SCC-L (smart_cruise_control/long_controller.py): the set speed is only a ceiling for the stock ACC, which brakes
+  # gently and cannot stop. The driver is told when the road ahead needs more than that.
+  EventNameSP.sccLongSlowDown: {
+    ET.WARNING: Alert(
+      "Slow Down",
+      "Too sharp for cruise",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.none, AudibleAlert.prompt, .2),
+  },
+
+  EventNameSP.sccLongStopAhead: {
+    ET.WARNING: Alert(
+      "Stop Ahead",
+      "Brake to stop",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .2),
+  },
+
+  EventNameSP.sccLongCurveAhead: {
+    ET.WARNING: Alert(
+      "Curve Ahead",
+      "Set speed is high",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .2),
+  },
 }

@@ -95,6 +95,13 @@ def _cleanup_unsupported_params(CP: structs.CarParams, CP_SP: structs.CarParamsS
     params.remove("SmartCruiseControlVision")
     params.remove("SmartCruiseControlMap")
 
+  if CP.openpilotLongitudinalControl or not CP.pcmCruise or CP_SP.pcmCruiseSpeed:
+    cloudlog.warning("SCC-L needs stock ACC with ICBM, cleaning up params")
+    params.remove("SmartCruiseControlLong")
+    params.remove("SccLongCoarseSteps")
+  elif CP.brand != "volkswagen":
+    params.remove("SccLongCoarseSteps")  # 10 km/h rocker steps: VW only
+
   set_speed_limit_assist_availability(CP, CP_SP, params)
 
 
