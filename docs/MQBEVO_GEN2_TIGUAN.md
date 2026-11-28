@@ -9,8 +9,8 @@ error) and made Intelligent Cruise Button Management walk the set speed down on 
 Repository: `https://github.com/alexandrupetraru/openpilot`, branch `tiguan-mk3`.
 The `opendbc_repo` submodule points at `https://github.com/alexandrupetraru/opendbc` (same branch name).
 
-Branch `tiguan-mk3-jetlink` is `tiguan-mk3` plus Jetlink (below); its opendbc is the `tiguan-mk3` commit plus the
-stock Lane Assist read (2026-11-23, below).
+Branch `tiguan-mk3-jetlink` is `tiguan-mk3` plus Jetlink and SCC-L (below); its opendbc is the `tiguan-mk3` commit
+plus the stock Lane Assist read (2026-11-23) and SCC-L's Fast Steps (2026-11-28, below).
 `tiguan-mk3` stays as the fallback. Custom Software URL: `alexandrupetraru/tiguan-mk3-jetlink`.
 
 ## Jetlink: the large driving model on a connected computer or phone (branch `tiguan-mk3-jetlink`)
@@ -87,6 +87,69 @@ Decided on the owner's drives (7 drives, ~2 h, Cluj city and local roads up to 7
 * Pick-up stays bounded by ICBM's press rate (one press per 0.2 s, ~5 km/h per s) and the car's own ACC acceleration.
 * Fast curves: vision sees a bend late at speed (the model reads far curvature low); map data is what slows early, and
   the gate leaves far map points alone.
+
+## SCC-L: the driving model sets the ACC's speed (branch `tiguan-mk3-jetlink`, 2026-11-28)
+
+New option, **off by default**: Settings → Cruise → **Smart Cruise Control - Model (SCC-L)**. Stock ACC + ICBM cars
+only, set offroad, needs **ICBM: Hold Set Speed**. With it off nothing changes (same planner output, same presses).
+
+**What it does.** The driving model's own plan (the small model, or the big model over Jetlink) lowers the car's set
+speed for what it plans ahead, and ICBM raises it back afterwards. Your set speed is the ceiling and Speed Limit Assist
+still caps it at the limit plus your offset; SCC-L only ever lowers. Cars ahead stay with the car's radar ACC.
+Replaces SCC-Vision (its toggle is greyed, not changed); SCC-Map, with its camera gate, can stay on for bends beyond
+the camera's range.
+
+| Slows for | How | Guards against phantoms |
+|---|---|---|
+| Bends | the plan's curvature, at a lateral limit of about 2.4 m/s^2 at 40 km/h down to 1.8 at 130, over the whole plan | 0.3 s near / 0.5 s far persistence; the bend must stay where it is on the road as the car drives toward it |
+| Slowdowns the model plans (junctions, roundabouts, villages, ...) | the plan's own speed, the first 5 s (6 s on the big model) | a drop of 5 km/h at an average 0.5 m/s^2 or more, persisting 0.5 s and approaching (1 s if it starts now); not started in a lane change or overtake (blinker above 50 km/h, and 8 s after); at first only under 90 km/h and at most 15 km/h unless a bend or stop agrees; held at most 20 s |
+| Stops the model plans with no car within 40 m | under 70 km/h: down to 30 km/h and **"Stop Ahead / Brake to stop"**; over 70: the chime only | 1 s persistence; the car cannot stop by itself, you brake |
+| Behind a car (within 3.5 s) | never under its speed + 7 km/h: the radar follows it and you keep up with traffic | |
+
+* **When and how much.** The stock ACC brakes by how far its set speed is under the car's speed, so SCC-L does not drop
+  the set speed at once: it lowers it as far under the car's speed as the braking the bend needs, starting when the bend
+  needs 0.3 m/s^2, so the car slows on the model's timing. It counts the presses still needed before a lower set speed
+  bites.
+* **Alerts.** **"Slow Down / Too sharp for cruise"** when the road ahead needs more braking than the ACC gives
+  (about 1.5 m/s^2 now); **"Curve Ahead / Set speed is high"** just after engaging with the set speed 20 km/h over a bend.
+* **You win.** The accelerator drops the current slowdown until its point has passed. `+`/RES during a slowdown drops
+  it too (ICBM no longer presses back down 1.5 s later). The distance button pauses ICBM for 3 s (its open menu can
+  turn a rocker tap into a gap change).
+* **After you brake.** Braking cancels the ACC; RES within 60 s brings back the set speed you had before, not the one
+  SCC-L had lowered to (SET still engages at the current speed; any `+`/`-` after RES keeps yours).
+* **HUD:** an `SCC-L` chip, blinking while it lowers. Logged in `longitudinalPlanSP.smartCruiseControl.longControl`.
+
+**Fast Steps (10 km/h), a sub-toggle, off by default.** ICBM moves the set speed 1 km/h per press, at most 5 km/h per
+second (90 -> 50 takes 8 s). With Fast Steps, a big change is made with the rocker's 10 km/h taps where a tap lands at
+or short of the target, then 1 km/h presses to land exactly (87 -> 52: 80, 70, 60, then 8 x -1; never past the target
+going up). One step is never taken twice before the car shows it. openpilot has never sent the rocker on Gen 2, so
+**test it once before turning it on**: empty road, engaged at 60 km/h with SCC-L on, hands on. Watch the HUD set speed
+when SCC-L lowers for the first bend: it must go 60 -> 50 in one step, then by 1; afterwards back up by one 10 km/h
+step. If a tap does anything else (a gap change, a jump past the target), turn Fast Steps off and send the drive.
+
+**What it will not do.** Stop the car (20 km/h floor), brake harder than the ACC (the alert says so), or see a bend
+much beyond ~150 m at speed (keep SCC-Map on for that). Over 90 km/h only bends and stops are followed until highway
+drives have been replayed. During the 5 s after modeld starts or a Jetlink swap or hand-back it freezes model
+slowdowns (bends still work).
+
+**Provisional numbers, to fit from your drives.** The ACC response (lag 1.0 s, gap 4 km/h + 12 km/h per m/s^2 of
+braking, 1.5 m/s^2 cap), the horizons and the lateral limits are starting values. With the comma on the home Wi-Fi:
+
+```bash
+PYTHONPATH=/data/openpilot python tools/scc_long/fit_acc_plant.py /data/media/0/realdata/<route>--*
+PYTHONPATH=/data/openpilot python tools/scc_long/plan_swing.py /data/media/0/realdata/<route>--*
+PYTHONPATH=/data/openpilot python tools/scc_long/acc19_leads.py /data/media/0/realdata/<route>--*
+PYTHONPATH=/data/openpilot python tools/scc_long/replay.py /data/media/0/realdata/<route>--* --json /tmp/scc_long.json
+```
+
+`replay.py` runs SCC-L on any logged drive (it only needs the logged model), so drives with SCC-L off count too: it
+reports slowdowns per hour by reason, phantoms (lowered, then driven straight with no braking, or overridden) and missed
+bends (over 2.3 m/s^2 with no slowdown before). The fitted values replace the provisional ones in
+`smart_cruise_control/long_controller.py` with where they came from.
+
+**Recommended settings with SCC-L.** ICBM on, Hold Set Speed on, SCC-L on, SCC-Map on once Romania's OSM data is
+downloaded, Speed Limit Assist with your offset, set speed at your highest wanted speed. Turn off the car's own
+predictive / curve ACC if it is on (it stacks). Drive Cluj city / local first, then national roads, then motorway.
 
 ## The car's own Lane Assist overrides openpilot (2026-11-23)
 
