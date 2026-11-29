@@ -29,7 +29,6 @@ from openpilot.common.hardware import HARDWARE
 from openpilot.sunnypilot.mads.mads import ModularAssistiveDrivingSystem
 from openpilot.sunnypilot import get_sanitize_int_param
 from openpilot.sunnypilot.selfdrive.car.car_specific import CarSpecificEventsSP
-from openpilot.sunnypilot.selfdrive.car.cruise_helpers import CruiseHelper
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.controller import IntelligentCruiseButtonManagement, PLAN_STALE_FRAMES
 from openpilot.sunnypilot.selfdrive.selfdrived.button_state_tracker import ButtonStateTracker
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
@@ -57,7 +56,7 @@ TurnDirection = custom.ModelDataV2SP.TurnDirection
 IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
 
 
-class SelfdriveD(CruiseHelper):
+class SelfdriveD:
   def __init__(self, CP=None, CP_SP=None, CP_IC=None):
     self.params = Params()
 
@@ -134,8 +133,6 @@ class SelfdriveD(CruiseHelper):
     # cleanup old params
     if not self.CP.alphaLongitudinalAvailable:
       self.params.remove("AlphaLongitudinalEnabled")
-    if not self.CP.openpilotLongitudinalControl:
-      self.params.remove("ExperimentalMode")
 
     self.CS_prev = car.CarState.new_message()
     self.AM = AlertManager()
@@ -152,13 +149,18 @@ class SelfdriveD(CruiseHelper):
     self.events_prev = []
     self.logged_comm_issue = None
     self.not_running_prev = None
-    self.experimental_mode = False
     self.personality = get_sanitize_int_param(
       "LongitudinalPersonality",
       min(log.LongitudinalPersonality.schema.enumerants.values()),
       max(log.LongitudinalPersonality.schema.enumerants.values()),
       self.params
     )
+    self.personality_lock = threading.Lock()
+    self.personality_write_event = threading.Event()
+    self.personality_write_pending: int | None = None
+    self.personality_generation = 0
+    self.distance_button_pressed_frame: int | None = None
+    self.distance_button_long_press = False
     self.recalibrating_seen = False
     self.dm_lockout_set = False
     self.dm_uncertain_alerted = False
@@ -198,7 +200,6 @@ class SelfdriveD(CruiseHelper):
 
     self.car_events_sp = CarSpecificEventsSP(self.CP, self.CP_SP)
 
-    CruiseHelper.__init__(self, self.CP)
     self.button_state_tracker = ButtonStateTracker()
 
   def update_events(self, CS):
@@ -212,19 +213,21 @@ class SelfdriveD(CruiseHelper):
       self.startup_event = None
 
     loading = self.params.get_bool("ChestnutLoading")
+    big_active = self.params.get("ChestnutActive")
     if self.big_model_loading and not loading:
       self.big_model_ready_t = time.monotonic()
-      self.events_sp.add(custom.OnroadEventSP.EventName.bigModelReady)
+      if big_active is True:
+        self.events_sp.add(custom.OnroadEventSP.EventName.bigModelReady)
     self.big_model_loading = loading
     if self.big_model_loading:
       self.events.add(EventName.bigModelLoading)
 
-    big_active = self.params.get("ChestnutActive")
     chestnut_present = self.sm['deviceState'].chestnutPresent
     model_unavailable = big_active is True and self.sm.seen['modelV2'] and not self.sm.alive['modelV2']
     big_failed = big_active is False or model_unavailable or (self.big_model_active and not chestnut_present)
     if big_failed and not self.big_model_failed:
       self.events.add(EventName.bigModelFailed)
+      self.big_model_ready_t = time.monotonic()
     self.big_model_failed = big_failed
 
     # soft disable if the big model fails
@@ -256,7 +259,9 @@ class SelfdriveD(CruiseHelper):
 
     # Check for user bookmark press
     if self.sm.updated['userBookmark']:
-      self.events.add(EventName.userBookmark)
+      prime_type = self.params.get("PrimeType")
+      paired = prime_type is not None and int(prime_type) >= 0
+      self.events.add(EventName.userBookmark if paired else EventName.userBookmarkNotPaired)
 
     # Don't add any more events while in dashcam mode
     if self.CP.passive:
@@ -480,11 +485,12 @@ class SelfdriveD(CruiseHelper):
 
     # localization has nothing to work with during the load, nor for the frame a Jetlink switch drops
     if not self.CP.notCar and not big_model_settling and not self.jetlink_events.settling:
-      if not self.sm['deviceMotion'].posenetOK:
+      # the defaults of a message that was never received are not a localizer failure
+      if self.sm.seen['deviceMotion'] and not self.sm['deviceMotion'].posenetOK:
         self.events.add(EventName.posenetInvalid)
-      if not self.sm['deviceMotion'].inputsOK:
+      if self.sm.seen['deviceMotion'] and not self.sm['deviceMotion'].inputsOK:
         self.events.add(EventName.locationdTemporaryError)
-      if (not self.sm['vehicleParameters'].valid and cal_status == log.ExtrinsicsCalibration.Status.calibrated and
+      if (self.sm.seen['vehicleParameters'] and not self.sm['vehicleParameters'].valid and cal_status == log.ExtrinsicsCalibration.Status.calibrated and
           not TESTING_CLOSET and (not SIMULATION or REPLAY)):
         self.events.add(EventName.paramsdTemporaryError)
 
@@ -532,23 +538,14 @@ class SelfdriveD(CruiseHelper):
 
     # TODO: fix simulator
     if not SIMULATION or REPLAY:
-      if self.sm['modelV2'].frameDropPerc > 1 and not self.jetlink_events.settling:
+      if self.sm['modelV2'].frameDropPerc > 1 and not big_model_settling and not self.jetlink_events.settling:
         self.events.add(EventName.modeldLagging)
 
     # mute canBusMissing event if in Park, as it sometimes may trigger a false alarm with MADS in Paused state
     if CS.gearShifter == car.CarState.GearShifter.park and self.mads.enabled:
       self.events.remove(EventName.canBusMissing)
 
-    CruiseHelper.update(self, CS, self.events_sp, self.experimental_mode)
-
-    # decrement personality on distance button press
-    if self.CP.openpilotLongitudinalControl:
-      if any(not be.pressed and be.type == ButtonType.gapAdjustCruise for be in CS.buttonEvents):
-        if not self.experimental_mode_switched:
-          self.personality = (self.personality - 1) % 3
-          self.params.put('LongitudinalPersonality', self.personality)
-          self.events.add(EventName.personalityChanged)
-        self.experimental_mode_switched = False
+    self._update_distance_button(CS)
 
     # for the seconds after the Jetlink big model is lost while in control, the built-in model is re-learning the
     # road from a reset history: ICBM may lower the set speed then but never raise it
@@ -608,7 +605,7 @@ class SelfdriveD(CruiseHelper):
     clear_event_types = set()
     if ET.WARNING not in self.state_machine.current_alert_types:
       clear_event_types.add(ET.WARNING)
-    if self.enabled:
+    if self.enabled or (ET.NO_ENTRY not in (c := self.state_machine.current_alert_types) and (ET.ENABLE in c or ET.USER_DISABLE in c)):
       clear_event_types.add(ET.NO_ENTRY)
 
     pers = LONGITUDINAL_PERSONALITY_MAP[self.personality]
@@ -630,7 +627,6 @@ class SelfdriveD(CruiseHelper):
     ss.active = self.active
     ss.state = self.state_machine.state
     ss.engageable = not self.events.contains(ET.NO_ENTRY)
-    ss.experimentalMode = self.experimental_mode
     ss.personality = self.personality
 
     ss.alertText1 = self.AM.current_alert.alert_text_1
@@ -692,29 +688,98 @@ class SelfdriveD(CruiseHelper):
 
     self.CS_prev = CS
 
+  def _update_distance_button(self, CS):
+    if not CS.canValid:
+      self.distance_button_pressed_frame = None
+      self.distance_button_long_press = False
+      return
+
+    released = False
+    for button in CS.buttonEvents:
+      if button.type == ButtonType.gapAdjustCruise:
+        if button.pressed:
+          if self.distance_button_pressed_frame is None:
+            self.distance_button_pressed_frame = self.sm.frame
+        else:
+          released = True
+
+    if self.distance_button_pressed_frame is None:
+      return
+    if not self.distance_button_long_press and (self.sm.frame - self.distance_button_pressed_frame) * DT_CTRL >= 1.0:
+      self.distance_button_long_press = True
+      if self.params.get("ModelRunnerTypeCache") == custom.ModelManagerSP.Runner.tinygrad:
+        enabled = not self.params.get_bool("Blendful")
+        self.params.put_bool("Blendful", enabled)
+        event = custom.OnroadEventSP.EventName.blendfulEnabled if enabled else custom.OnroadEventSP.EventName.blendfulDisabled
+        self.events_sp.add(event)
+    if released:
+      if not self.distance_button_long_press and self.CP.openpilotLongitudinalControl:
+        self._change_personality()
+        self.events.add(EventName.personalityChanged)
+      self.distance_button_pressed_frame = None
+      self.distance_button_long_press = False
+
+  def _change_personality(self) -> tuple[int, int]:
+    with self.personality_lock:
+      old_personality = self.personality
+      self.personality = (self.personality - 1) % 3
+      self.personality_write_pending = self.personality
+      self.personality_generation += 1
+      self.personality_write_event.set()
+      return old_personality, self.personality
+
   def params_thread(self, evt):
     while not evt.is_set():
       self.is_metric = self.params.get_bool("IsMetric")
       self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
       self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
-      self.experimental_mode = self.params.get_bool("ExperimentalMode") and self.CP.openpilotLongitudinalControl
-      self.personality = self.params.get("LongitudinalPersonality", return_default=True)
+      with self.personality_lock:
+        personality_generation = self.personality_generation
+      personality_param = self.params.get("LongitudinalPersonality", return_default=True)
+      with self.personality_lock:
+        # A slow write must not let a stale read undo a button press.
+        if self.personality_write_pending is None and personality_generation == self.personality_generation:
+          self.personality = personality_param
 
       self.mads.read_params()
       self.icbm.read_params()
       time.sleep(0.1)
 
+  def personality_write_thread(self, evt):
+    while not evt.is_set():
+      self.personality_write_event.wait()
+      if evt.is_set():
+        break
+      with self.personality_lock:
+        selected = self.personality_write_pending
+        self.personality_write_event.clear()
+      if selected is None:
+        continue
+
+      self.params.put('LongitudinalPersonality', selected, block=True)
+      with self.personality_lock:
+        if self.personality_write_pending == selected:
+          self.personality_write_pending = None
+        else:
+          self.personality_write_event.set()
+        # Invalidate reads that began before the committed value was visible.
+        self.personality_generation += 1
+
   def run(self):
     e = threading.Event()
     t = threading.Thread(target=self.params_thread, args=(e, ))
+    personality_writer = threading.Thread(target=self.personality_write_thread, args=(e, ))
     try:
       t.start()
+      personality_writer.start()
       while True:
         self.step()
         self.rk.monitor_time()
     finally:
       e.set()
+      self.personality_write_event.set()
       t.join()
+      personality_writer.join()
 
 
 def main():

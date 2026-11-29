@@ -2,12 +2,14 @@ import json
 import math
 import platform
 
+import openpilot.cereal.messaging as messaging
 from openpilot.cereal import custom
+from openpilot.common.gps import get_gps_location_service
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
-from openpilot.sunnypilot.navd.helpers import coordinate_from_param, Coordinate
+from openpilot.sunnypilot.navd.helpers import Coordinate
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import MIN_V
 
 MapState = VisionState = custom.LongitudinalPlanSP.SmartCruiseControl.MapState
@@ -88,7 +90,8 @@ class SmartCruiseControlMap:
     self.camera_veto = False
     self.target_distance = 0.0
 
-    self.last_position = coordinate_from_param("LastGPSPosition", self.mem_params) or Coordinate(0.0, 0.0)
+    self.gps_location_service = get_gps_location_service(self.params)
+    self.last_position = Coordinate(0.0, 0.0)
     self.target_velocities = velocities_from_param("MapTargetVelocities", self.mem_params) or []
 
   def get_v_target_from_control(self) -> float:
@@ -104,8 +107,9 @@ class SmartCruiseControlMap:
     if self.frame % int(PARAMS_UPDATE_PERIOD / DT_MDL) == 0:
       self.enabled = self.params.get_bool("SmartCruiseControlMap")
 
-  def update_calculations(self) -> None:
-    self.last_position = coordinate_from_param("LastGPSPosition", self.mem_params) or Coordinate(0.0, 0.0)
+  def update_calculations(self, sm: messaging.SubMaster) -> None:
+    gps = sm[self.gps_location_service]
+    self.last_position = Coordinate(gps.latitude, gps.longitude)
     lat = self.last_position.latitude
     lon = self.last_position.longitude
 
@@ -261,7 +265,8 @@ class SmartCruiseControlMap:
     lat, lon = self.last_position.latitude, self.last_position.longitude
     self.target_distance = distance_to_point(lat * TO_RADIANS, lon * TO_RADIANS, point[0] * TO_RADIANS, point[1] * TO_RADIANS)
 
-  def update(self, long_enabled: bool, long_override: bool, v_ego, a_ego, v_cruise, camera=None) -> None:
+  def update(self, sm: messaging.SubMaster, long_enabled: bool, long_override: bool, v_ego, a_ego, v_cruise,
+             camera=None) -> None:
     """`camera`: (model_ok, big, yaw rate, speed and time arrays of the model's plan), for the camera gate."""
     self.long_enabled = long_enabled
     self.long_override = long_override
@@ -270,7 +275,7 @@ class SmartCruiseControlMap:
     self.v_cruise = v_cruise
 
     self.update_params()
-    self.update_calculations()
+    self.update_calculations(sm)
     self.update_target_distance()
 
     self.is_enabled, self.is_active = self._update_state_machine()

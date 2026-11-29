@@ -8,11 +8,11 @@ import traceback
 
 from openpilot.cereal import log
 import openpilot.cereal.messaging as messaging
-import openpilot.system.sentry as sentry
 from openpilot.common.utils import atomic_write
 from openpilot.common.params import Params, ParamKeyFlag
 from openpilot.common.text_window import TextWindow
 from openpilot.common.hardware import HARDWARE, PC
+from openpilot.system.hardware.chestnut.power import ChestnutOffroadPower
 from openpilot.system.manager.helpers import unblock_stdout, save_bootlog
 from openpilot.system.manager.process import ensure_running
 from openpilot.system.manager.process_config import managed_processes
@@ -95,7 +95,6 @@ def manager_init() -> None:
     os.environ['CLEAN'] = '1'
 
   # init logging
-  sentry.init(sentry.SentryProject.SELFDRIVE)
   cloudlog.bind_global(dongle_id=dongle_id,
                        version=build_metadata.openpilot.version,
                        origin=build_metadata.openpilot.git_normalized_origin,
@@ -138,6 +137,8 @@ def manager_thread() -> None:
 
   started_prev = False
   ignition_prev = False
+  chestnut_power = ChestnutOffroadPower()
+  model_processes = (managed_processes['modeld'], managed_processes['modeld_tinygrad'])
 
   while True:
     sm.update(1000)
@@ -161,6 +162,11 @@ def manager_thread() -> None:
     ignition_prev = ignition
 
     ensure_running(managed_processes.values(), started, params=params, CP=sm['carParams'], not_run=ignore)
+
+    # ensure_running has requested both model processes to stop when offroad.
+    chestnut_power.update(time.monotonic(), fresh=sm.updated['deviceState'] and sm.valid['deviceState'],
+                          started=started, present=sm['deviceState'].chestnutPresent,
+                          model_running=any(p.proc is not None and p.proc.exitcode is None for p in model_processes))
 
     running = ' '.join("{}{}\u001b[0m".format("\u001b[32m" if p.proc.is_alive() else "\u001b[31m", p.name)
                        for p in managed_processes.values() if p.proc)
@@ -204,7 +210,7 @@ def main() -> None:
     manager_thread()
   except Exception:
     traceback.print_exc()
-    sentry.capture_exception()
+    cloudlog.exception("crash")
   finally:
     manager_cleanup()
 

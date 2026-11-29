@@ -50,7 +50,7 @@ class SmartCruiseControl:
     if self.long is not None:
       self._read_long_params(long_enabled)
     camera = self.camera(sm) if self.map.camera_gate is not None else None
-    self.map.update(long_enabled, long_override, v_ego, a_ego, v_cruise, camera)
+    self.map.update(sm, long_enabled, long_override, v_ego, a_ego, v_cruise, camera)
     if self.long_active_mode:
       # SCC-L replaces vision; the map (camera-gated) still starts slowdowns for bends beyond the camera's range
       self.vision.disable()
