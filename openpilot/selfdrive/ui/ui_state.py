@@ -18,6 +18,7 @@ from openpilot.selfdrive.modeld.helpers import chestnut_compiled
 from openpilot.selfdrive.selfdrived.alertmanager import OFFROAD_ALERTS
 
 from openpilot.selfdrive.ui.sunnypilot.ui_state import UIStateSP, DeviceSP
+from openpilot.sunnypilot import jetlink_adapter
 
 BACKLIGHT_OFFROAD = 65 if HARDWARE.get_device_type() == "mici" else 50
 BACKLIGHT_MIN = 30  # the lowest backlight the display shows properly
@@ -247,7 +248,9 @@ class UIState(UIStateSP):
       if self.started:
         self._started_frame = self.sm.frame
         self.started_time = time.monotonic()
-        self.chestnut_present = self.sm["deviceState"].chestnutPresent or (self.chestnut_compiled and self.usb_connected and not usb_host_connected())
+        # the same guess as modeld's: with Jetlink on, the cable is its phone or iPad, not a chestnut
+        cable_chestnut = self.usb_connected and not usb_host_connected() and not jetlink_adapter.link_on()
+        self.chestnut_present = self.sm["deviceState"].chestnutPresent or (self.chestnut_compiled and cable_chestnut)
 
       for callback in self._offroad_transition_callbacks:
         callback()

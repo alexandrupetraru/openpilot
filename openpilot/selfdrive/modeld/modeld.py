@@ -251,8 +251,11 @@ class ModelState(ModelStateBase):
 def main(demo=False):
   cloudlog.warning("modeld init")
 
-  # a cable is a chestnut on its way, unless a USB host is on it
-  CHESTNUT = chestnut_compiled() and (chestnut_present() or (cable_connected() and not usb_host_connected()))
+  # a cable is a chestnut on its way, unless a USB host is on it. With Jetlink on, the cable is Jetlink's phone or
+  # iPad, which shows no host for well over 10 s after the comma boots with it plugged in: then only a chestnut that
+  # names itself counts
+  cable_chestnut = cable_connected() and not usb_host_connected() and not jetlink_adapter.link_on()
+  CHESTNUT = chestnut_compiled() and (chestnut_present() or cable_chestnut)
   if CHESTNUT:
     from tinygrad.runtime.ops_amd import AMDDevice
     AMDDevice.wait_timeout_ms = 3000
