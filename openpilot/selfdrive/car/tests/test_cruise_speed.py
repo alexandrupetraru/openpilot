@@ -158,7 +158,7 @@ class TestVCruiseHelper(OpenpilotTestCase):
     """
     A press whose release event is never seen must stop synthesising long-press speed changes.
     """
-    self.enable(V_CRUISE_INITIAL * CV.KPH_TO_MS, False, False)
+    self.enable(V_CRUISE_INITIAL * CV.KPH_TO_MS)
     CS = car.CarState(cruiseState={"available": True})
     CS.buttonEvents = [ButtonEvent(type=ButtonType.accelCruise, pressed=True)]
     self.v_cruise_helper.update_v_cruise(CS, self.CS_IC, enabled=True, is_metric=True)
