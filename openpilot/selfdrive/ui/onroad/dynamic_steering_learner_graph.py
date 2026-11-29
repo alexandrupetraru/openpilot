@@ -117,7 +117,7 @@ class DynamicSteeringLearnerGraph(Widget):
       return
 
     sm = ui_state.sm
-    if sm.recv_frame["carState"] < ui_state.started_frame or sm.recv_frame["controlsState"] < ui_state.started_frame:
+    if not ui_state.received_since_started("carState") or not ui_state.received_since_started("controlsState"):
       return
 
     # When curvatured is not running for this car, render a placeholder instead of

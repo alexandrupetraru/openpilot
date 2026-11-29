@@ -110,7 +110,7 @@ class DynamicSteeringLearnerGraphMici(Widget):
       return
 
     sm = ui_state.sm
-    if sm.recv_frame["carState"] < ui_state.started_frame or sm.recv_frame["controlsState"] < ui_state.started_frame:
+    if not ui_state.received_since_started("carState") or not ui_state.received_since_started("controlsState"):
       return
 
     zero_line_y = rect.y + rect.height * CONFIG.zero_line_screen_y_frac

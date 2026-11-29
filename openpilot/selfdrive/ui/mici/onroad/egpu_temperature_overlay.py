@@ -27,18 +27,18 @@ class EgpuTemperatureOverlay(Widget):
     self._vram_temp: float | None = None
     self._available = False
     self._shown_this_drive = False
-    self._started_frame = -1
+    self._started_time = -1.0
 
   def _update_state(self) -> None:
     sm = ui_state.sm
-    if ui_state.started_frame != self._started_frame:
-      self._started_frame = ui_state.started_frame
+    if ui_state.started_time != self._started_time:
+      self._started_time = ui_state.started_time
       self._shown_this_drive = False
       self._core_temp = None
       self._vram_temp = None
 
     self._available = (sm.seen["chestnutState"] and sm.alive["chestnutState"] and sm.valid["chestnutState"] and
-                       sm.recv_frame["chestnutState"] >= ui_state.started_frame)
+                       ui_state.received_since_started("chestnutState"))
 
     if self._available and (sm.updated["chestnutState"] or self._core_temp is None or self._vram_temp is None):
       self._core_temp = float(sm["chestnutState"].tempC)
