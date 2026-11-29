@@ -52,7 +52,7 @@ def icbm_cp(op_long=False, pcm=True):
 class TestSccLongWiring(OpenpilotTestCase):
   def setup_method(self):
     self.params = Params()
-    self.params.put_bool("SmartCruiseControlVision", True)
+    self.params.put_bool("SmartCruiseControlVision", True, block=True)
 
   def test_only_on_stock_acc_with_icbm(self):
     from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
@@ -85,7 +85,7 @@ class TestSccLongWiring(OpenpilotTestCase):
     assert any(a[0] != VisionState.disabled for a, _ in trace)  # vision did run
 
   def test_toggle_on_replaces_vision(self):
-    self.params.put_bool("SmartCruiseControlLong", True)
+    self.params.put_bool("SmartCruiseControlLong", True, block=True)
     _, with_, trace = self.drive_both(400)
     assert with_.long_active_mode
     assert all(b[0] == VisionState.disabled and b[1] == V_CRUISE_UNSET for _, b in trace)
@@ -93,8 +93,8 @@ class TestSccLongWiring(OpenpilotTestCase):
     assert with_.long.enabled
 
   def test_needs_hold_set_speed(self):
-    self.params.put_bool("SmartCruiseControlLong", True)
-    self.params.put_bool("IcbmHoldSetSpeed", False)
+    self.params.put_bool("SmartCruiseControlLong", True, block=True)
+    self.params.put_bool("IcbmHoldSetSpeed", False, block=True)
     _, with_, _ = self.drive_both(10)
     assert not with_.long_active_mode
 
@@ -103,7 +103,7 @@ class TestSccLongWiring(OpenpilotTestCase):
     sm = SM()
     sm.set(15., 0., lambda s: 0.)
     scc.update(sm, True, False, 15., 0., 20.)
-    self.params.put_bool("SmartCruiseControlLong", True)
+    self.params.put_bool("SmartCruiseControlLong", True, block=True)
     for _ in range(200):
       scc.update(sm, True, False, 15., 0., 20.)
     assert not scc.long_active_mode  # engaged the whole time
@@ -131,7 +131,7 @@ class TestSccLongWiring(OpenpilotTestCase):
     long = self.publish(planner, sm).smartCruiseControl.longControl
     assert not long.available and long.vTarget == V_CRUISE_UNSET  # off: unavailable, never a target
 
-    self.params.put_bool("SmartCruiseControlLong", True)
+    self.params.put_bool("SmartCruiseControlLong", True, block=True)
     planner = LongitudinalPlannerSP(icbm_cp(), custom.CarParamsSP(pcmCruiseSpeed=False), None)
     planner.scc.update(sm, False, False, 15., 0., 20.)
     for _ in range(150):
@@ -144,7 +144,7 @@ class TestSccLongWiring(OpenpilotTestCase):
 
   def test_driving_personality_reaches_scc_long(self):
     from openpilot.cereal import log
-    self.params.put_bool("SmartCruiseControlLong", True)
+    self.params.put_bool("SmartCruiseControlLong", True, block=True)
     for name, raw in (('aggressive', 0), ('standard', 1), ('relaxed', 2)):
       scc = SmartCruiseControl(camera_gate=True, long_available=True)
       sm = SM()
