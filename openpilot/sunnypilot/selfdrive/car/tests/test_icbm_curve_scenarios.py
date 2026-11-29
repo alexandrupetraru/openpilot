@@ -62,7 +62,6 @@ class TestIcbmMapScenarios(OpenpilotTestCase):
       travelled = V_EGO * f * 0.01
       if f % MODEL_EVERY == 0:
         lon = (travelled / R) * (180. / math.pi)
-        self.mem_params.put("LastGPSPosition", json.dumps({"latitude": 0., "longitude": lon}), block=True)
         if travelled > start_distance:
           self.mem_params.put("MapTargetVelocities", "[]", block=True)  # passed: mapd's path no longer has it
         scc_m.update(GpsAt(0., lon), True, False, V_EGO, 0., SET_KPH * CV.KPH_TO_MS, (True, big(f), *plan(camera_lat(travelled))))

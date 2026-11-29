@@ -79,6 +79,7 @@ class Maneuver:
       'carStateSP': custom.CarStateSP(),
       'liveMapDataSP': custom.LiveMapDataSP(),
       'gpsLocation': log.GpsLocationData(),
+      'gpsLocationSP': custom.GpsLocationSP(),
     }
 
   def _step(self, i):

@@ -108,7 +108,12 @@ class SmartCruiseControlMap:
       self.enabled = self.params.get_bool("SmartCruiseControlMap")
 
   def update_calculations(self, sm: messaging.SubMaster) -> None:
-    gps = sm[self.gps_location_service]
+    # gps_fuser's position: 20 Hz, carried between fixes, and the one mapd places its targets with. Raw GPS is a fix a
+    # second and a median 0.65 s behind it, which would start every slowdown that much late. Raw only while it has no
+    # fix (gps_fuser sets hasFix exactly when its message is valid)
+    gps = sm['gpsLocationSP']
+    if not gps.hasFix:
+      gps = sm[self.gps_location_service]
     self.last_position = Coordinate(gps.latitude, gps.longitude)
     lat = self.last_position.latitude
     lon = self.last_position.longitude

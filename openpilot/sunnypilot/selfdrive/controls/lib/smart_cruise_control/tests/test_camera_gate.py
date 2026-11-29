@@ -31,6 +31,7 @@ class GpsAt:
   """A SubMaster for the map controller: every GPS service reports the car at this position."""
   def __init__(self, latitude: float = 0., longitude: float = 0.):
     self.latitude, self.longitude = latitude, longitude
+    self.hasFix = True
 
   def __getitem__(self, service):
     return self
@@ -171,7 +172,6 @@ class TestMapWithCameraGate(OpenpilotTestCase):
 
   def place(self, distance, velocity):
     lon = (distance / R) * (180.0 / math.pi)
-    self.mem_params.put("LastGPSPosition", json.dumps({"latitude": 0.0, "longitude": 0.0}), block=True)
     self.mem_params.put("MapTargetVelocities", json.dumps([{"latitude": 0.0, "longitude": lon, "velocity": velocity}]), block=True)
 
   def run_map(self, scc_m, camera, frames, v_ego=15.):

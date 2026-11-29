@@ -28,7 +28,7 @@ class TestSmartCruiseControlMap(OpenpilotTestCase):
     self.reset_params()
     self.scc_m = SmartCruiseControlMap()
     self.sm = MagicMock()
-    self.sm.__getitem__.return_value = SimpleNamespace(latitude=0.0, longitude=0.0)
+    self.sm.__getitem__.return_value = SimpleNamespace(latitude=0.0, longitude=0.0, hasFix=True)
 
   def reset_params(self):
     self.params.put_bool("SmartCruiseControlMap", True, block=True)
