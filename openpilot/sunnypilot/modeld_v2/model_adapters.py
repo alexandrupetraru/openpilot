@@ -125,7 +125,10 @@ class LegacyModelAdapter(BaseModelAdapter):
           data = bufs[key].data if hasattr(bufs[key], 'data') else bufs[key]
           np.copyto(self.frame_slots[key], np.frombuffer(data, dtype=np.uint8, count=self.frame_copy_size))
     else:
-      for key in bufs.keys():
+      # by its own input names: Jetlink's joined model hands both models' frames in, under either's names
+      for key in self._vision_input_names:
+        if key not in bufs:
+          continue
         data = bufs[key].data if hasattr(bufs[key], 'data') else bufs[key]
         ptr = np.frombuffer(data, dtype=np.uint8).ctypes.data
         yuv_size = self.frame_buf_params[key][3]

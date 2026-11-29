@@ -26,6 +26,15 @@ from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.camera_gat
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.map_controller import R, SmartCruiseControlMap
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.smart_cruise_control import SmartCruiseControl
 
+
+class GpsAt:
+  """A SubMaster for the map controller: every GPS service reports the car at this position."""
+  def __init__(self, latitude: float = 0., longitude: float = 0.):
+    self.latitude, self.longitude = latitude, longitude
+
+  def __getitem__(self, service):
+    return self
+
 T = [10. * (i / 32) ** 2 for i in range(33)]  # the model's plan times, ModelConstants.T_IDXS' shape
 POINT = (46.75, 23.516)
 
@@ -167,7 +176,7 @@ class TestMapWithCameraGate(OpenpilotTestCase):
 
   def run_map(self, scc_m, camera, frames, v_ego=15.):
     for _ in range(frames):
-      scc_m.update(True, False, v_ego, 0., 25., camera)
+      scc_m.update(GpsAt(0., 0.), True, False, v_ego, 0., 25., camera)
 
   def test_a_near_phantom_is_vetoed_and_logged(self):
     scc_m = SmartCruiseControlMap()

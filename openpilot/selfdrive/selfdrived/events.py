@@ -739,7 +739,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       "Radar Deactivation Failed",
       "Retry during ignition",
       AlertStatus.userPrompt, AlertSize.mid,
-      Priority.HIGH, VisualAlert.none, AudibleAlert.warningImmediate, .1),
+      Priority.HIGH, VisualAlert.none, AudibleAlert.warningImmediateSystem, .1),
   },
 
   # Every frame from the camera should be processed by the model. If modeld

@@ -17,6 +17,7 @@ from opendbc.car.structs import car
 from opendbc.car.volkswagen.values import VolkswagenFlags
 from openpilot.cereal import custom
 from openpilot.common.constants import CV
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.tests.test_camera_gate import GpsAt
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
@@ -64,7 +65,7 @@ class TestIcbmMapScenarios(OpenpilotTestCase):
         self.mem_params.put("LastGPSPosition", json.dumps({"latitude": 0., "longitude": lon}), block=True)
         if travelled > start_distance:
           self.mem_params.put("MapTargetVelocities", "[]", block=True)  # passed: mapd's path no longer has it
-        scc_m.update(True, False, V_EGO, 0., SET_KPH * CV.KPH_TO_MS, (True, big(f), *plan(camera_lat(travelled))))
+        scc_m.update(GpsAt(0., lon), True, False, V_EGO, 0., SET_KPH * CV.KPH_TO_MS, (True, big(f), *plan(camera_lat(travelled))))
         vetoed += scc_m.camera_veto
         map_kph = None if scc_m.output_v_target >= V_CRUISE_UNSET else scc_m.output_v_target * CV.MS_TO_KPH
       lp = custom.LongitudinalPlanSP()

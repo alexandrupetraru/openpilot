@@ -51,9 +51,14 @@ from openpilot.sunnypilot.modeld_v2.frame_fusion import fused_with_warp
 from openpilot.sunnypilot.modeld_v2.model_adapters import get_model_adapter
 from openpilot.sunnypilot.models.helpers import get_active_bundle
 from openpilot.sunnypilot.selfdrive.controls.lib.relc import RoadEdgeLaneChangeController
+from openpilot.sunnypilot import jetlink_adapter
 
 PROCESS_NAME = "openpilot.selfdrive.modeld.modeld_tinygrad"
 BIG_MODEL_TIMEOUT = 60
+# BigModelSmoothing, as in selfdrive/modeld/modeld.py: extra curvature smoothing while a big model drives
+BIG_MODEL_LAT_SMOOTH_SECONDS = 0.1
+# a module constant, not the model's: Jetlink's large model state does not carry it
+MIN_LAT_CONTROL_SPEED = 0.3
 
 
 def _pkl_exists(path):
@@ -277,6 +282,10 @@ def main(demo=False):
 
   gc.disable()
 
+  # Jetlink: the GPU init it does here spawns a thread that must not inherit modeld's realtime priority; modeld goes
+  # realtime only after the models load, below
+  jetlink_adapter.prepare(CHESTNUT)
+
   # visionipc clients
   while True:
     available_streams = VisionIpcClient.available_streams("camerad", block=False)
@@ -306,6 +315,11 @@ def main(demo=False):
   st = time.monotonic()
 
   model, small_model = load_driving_models(lambda big: ModelState(cam_w=cam_w, cam_h=cam_h, chestnut=big), CHESTNUT, BIG_MODEL_TIMEOUT, params)
+  # the model that drives: `model`, or with the link on Jetlink's joining model, which drives as small_model until the
+  # large model is there and swaps only while nothing is in control
+  unjoined = model
+  model = jetlink_adapter.attach(model, small_model, cam_w, cam_h)
+  joined_model = model if model is not unjoined else None
   cloudlog.warning(f"models loaded in {time.monotonic() - st:.1f}s, modeld starting")
 
   config_realtime_process(7, 54)
@@ -315,6 +329,7 @@ def main(demo=False):
   pm = PubMaster(pub_socks)
   sm = SubMaster(["deviceState", "carState", "narrowRoadCameraState", "extrinsicsCalibration", "driverMonitoringState",
                   "carControl", "controlsState", "lateralDelay"])
+  big_model_smoothing = params.get_bool("BigModelSmoothing")
 
   publish_state = PublishState()
   chestnut_state = ChestnutGpuState(pm, model.chestnut) if CHESTNUT else None
@@ -342,8 +357,6 @@ def main(demo=False):
   cloudlog.info("modeld got CarParams: %s", CP.brand)
   lateral_delay_cache = LateralDelayCache(CP.steerActuatorDelay)
 
-  # TODO Move smooth seconds to action function
-  long_delay = CP.longitudinalActuatorDelay + model.LONG_SMOOTH_SECONDS
   prev_action = log.ModelDataV2.Action()
 
   DH = DesireHelper()
@@ -398,7 +411,11 @@ def main(demo=False):
       model.PLANPLUS_CONTROL = params.get("PlanplusControl", return_default=True)
       camera_offset_helper.set_offset(params.get("CameraOffset", return_default=True))
       blendful_enabled = params.get_bool("Blendful")
+      big_model_smoothing = params.get_bool("BigModelSmoothing")
     lat_delay = model.lat_delay + model.LAT_SMOOTH_SECONDS
+    # per frame: the smoothing follows whichever model drives, and Jetlink can switch models on any frame
+    # TODO Move smooth seconds to action function
+    long_delay = CP.longitudinalActuatorDelay + model.LONG_SMOOTH_SECONDS
     if sm.updated["extrinsicsCalibration"] and sm.seen['narrowRoadCameraState'] and sm.seen['deviceState']:
       device_from_calib_euler = np.array(sm["extrinsicsCalibration"].rpyCalib, dtype=np.float32)
       dc = DEVICE_CAMERAS[(str(sm['deviceState'].deviceType), str(sm['narrowRoadCameraState'].sensor))]
@@ -426,8 +443,11 @@ def main(demo=False):
 
     frame_drop_ratio = frames_dropped / (1 + frames_dropped)
 
-    bufs = {name: buf_extra if 'big' in name else buf_main for name in model.vision_input_names}
-    transforms = {name: model_transform_extra if 'big' in name else model_transform_main for name in model.vision_input_names}
+    # the frames under the driving model's names and the small model's both: a hand-back runs the small model on
+    # the very frame the large one failed on
+    vision_names = set(model.vision_input_names) | set(small_model.vision_input_names if small_model is not None else ())
+    bufs = {name: buf_extra if 'big' in name else buf_main for name in vision_names}
+    transforms = {name: model_transform_extra if 'big' in name else model_transform_main for name in vision_names}
     transforms['light'] = model_transform_light
 
     frame_delay = DT_MDL # compensate for time passed since the frame was captured: current_time - timestamp_eof is 50ms on average
@@ -443,30 +463,41 @@ def main(demo=False):
     if 'lateral_control_params' in model.numpy_inputs:
       inputs['lateral_control_params'] = np.array([v_ego, lat_delay], dtype=np.float32)
 
-    if 'action_t' in model.numpy_inputs:
-      inputs['action_t'] = np.array([lat_action_t, long_action_t], dtype=np.float32)
+    # always: a large model joining mid-drive reads it, and a small bundle without the input ignores it
+    inputs['action_t'] = np.array([lat_action_t, long_action_t], dtype=np.float32)
 
     if 'speed_limit' in model.numpy_inputs:
       inputs['speed_limit'] = np.zeros(1, dtype=np.float32)
 
+    # Jetlink hands a lagging large model back on this: modeld's share of dropped camera frames
+    model.frame_drop_ratio = frame_drop_ratio
     mt1 = time.perf_counter()
     try:
       send_chestnut = (chestnut_state is not None and
                        run_count % round(model.constants.MODEL_FREQ / SERVICE_LIST['chestnutGpuState'].frequency) == 0)
       model_output = model.run(bufs, transforms, inputs, chestnut_state.send if send_chestnut else None)
     except Exception:
-      if not model.chestnut:
+      if joined_model is not None and model is joined_model:
+        # an error that escaped Jetlink's own fallback: the small model drives this frame and the rest of the drive
+        assert small_model is not None
+        model_output = jetlink_adapter.small_takes_over(joined_model, small_model, bufs, transforms, inputs)
+        model, joined_model, run_count = small_model, None, 0
+      elif not model.chestnut:
         raise
-      cloudlog.exception("big model failed, fall back to small")
-      params.put_bool("ChestnutActive", False)
-      assert small_model is not None
-      model = small_model
-      if chestnut_state is not None:
-        chestnut_state.big = False
-      run_count = 0
-      model_output = None
+      else:
+        cloudlog.exception("big model failed, fall back to small")
+        params.put_bool("ChestnutActive", False)
+        assert small_model is not None
+        model = small_model
+        if chestnut_state is not None:
+          chestnut_state.big = False
+        run_count = 0
+        model_output = None
     mt2 = time.perf_counter()
     model_execution_time = mt2 - mt1
+    # a swap or a hand-back stalls a frame or two: restart the dropped-frame filter's warmup, as for a chestnut's fallback
+    if jetlink_adapter.handed_over(model):
+      run_count, frame_drop_ratio = 0, 0.
 
     if model_output is not None:
       modelv2_send = messaging.new_message('modelV2')
@@ -477,8 +508,14 @@ def main(demo=False):
       if not sm['carControl'].latActive:
         prev_action.desiredCurvature = sm['controlsState'].curvature
       blendful_active = desire == log.Desire.none and DH.lane_change_state == log.LaneChangeState.off
-      action = model.get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego,
-                                           partial(blendful.update, model_output, v_ego, blendful_active, enabled=blendful_enabled))
+      if joined_model is not None and model is joined_model and model.chestnut:
+        # Jetlink's large model drives: its action function is stock modeld's, and Blendful is for a custom model
+        action = model.get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego)
+      else:
+        action = model.get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego,
+                                             partial(blendful.update, model_output, v_ego, blendful_active, enabled=blendful_enabled))
+      if big_model_smoothing and model.chestnut and model.LAT_SMOOTH_SECONDS == 0. and v_ego > MIN_LAT_CONTROL_SPEED:
+        action.desiredCurvature = float(smooth_value(action.desiredCurvature, prev_action.desiredCurvature, BIG_MODEL_LAT_SMOOTH_SECONDS))
       prev_action = action
       fill_model_msg(drivingdata_send, modelv2_send, model_output, action,
                      publish_state, meta_main.frame_id, meta_extra.frame_id, frame_id,

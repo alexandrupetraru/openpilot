@@ -13,6 +13,29 @@ Branch `tiguan-mk3-jetlink` is `tiguan-mk3` plus Jetlink and SCC-L (below); its 
 plus the stock Lane Assist read (2026-11-23) and SCC-L's Fast Steps (2026-11-28, below).
 `tiguan-mk3` stays as the fallback. Custom Software URL: `alexandrupetraru/tiguan-mk3-jetlink`.
 
+## Upstream merge (branch `tiguan-mk3-jetlink-merge`, 2026-11-29)
+
+`tiguan-mk3-jetlink` with infiniteCable2's master (to 2026-11-26) and sunnypilot's (to 2026-11-28) merged in, openpilot
+and opendbc both; every feature of this branch kept. What it brings: the Cheddar / Fairy Tale / Flip Flop models,
+modeld's new runner (a separate warp artifact, shared model loading), the low-speed curvature floor, fewer false
+"excessive actuation" faults, pandad not starting in the last drive's safety mode, AGNOS 20.x and camerad fixes,
+the startup cruise-cancel chime, and sunnypilot's safety refactor (state in two redundant copies the panda checks
+against each other, 100 % mutation coverage).
+
+* **Panda safety (the part that guards the car):** infiniteCable2's MEB / MQB Evo safety and this branch's rules (no
+  rocker taps or distance button while openpilot is off) ported onto the redundant state, not picked by hunk. The
+  MEB EPS's curvature rate limit still restarts from the measured curvature (opt-in, `inactive_curvature_is_measured`).
+  All 12,123 safety tests pass, each checking after every case that the two copies agree.
+* **Found by the newer tests:** infiniteCable2's newer carstate read a standstill bit that the Gen 2 DBC (this
+  Tiguan's) does not have: carstate would have failed every frame. Now Gen 2 reads its motion state, the hold
+  confirmation stays `ESP_Haltebestaetigung` as before.
+* **Jetlink, re-ported:** modeld builds `driving_warp_{w}x{h}_tinygrad.pkl` itself now (tinygrad's
+  `compile_warp.py --layout yuv420 --frames 2`), the very warp Jetlink needs, so `compile_driving_warp.py` is gone;
+  the hooks moved onto the new model loading. Jetlink's own conformance checks (`check_adapter`, `check_seam`) and a
+  byte-for-byte warp test pass on the Mac. **Test it in the car with the iPad before relying on it.**
+* **Log numbering:** this branch's events keep their numbers (the owner's logs stay readable); infiniteCable2's own
+  moved where sunnypilot took theirs: `dashcamModeRadDisEngOn` @109, `radarDisableFailed` @110, Blendful @31-32.
+
 ## Jetlink: the large driving model on a connected computer or phone (branch `tiguan-mk3-jetlink`)
 
 [Jetlink](https://github.com/zoompilot/jetlink) (v0.9.0, `jetlink_repo`) runs openpilot's large driving model on a

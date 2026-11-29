@@ -24,7 +24,8 @@ VisionState = custom.LongitudinalPlanSP.SmartCruiseControl.VisionState
 
 class SM:
   def __init__(self):
-    self.msgs = {s: messaging.new_message(s) for s in ('modelV2', 'carState', 'radarState', 'controlsState', 'selfdriveState')}
+    self.msgs = {s: messaging.new_message(s) for s in ('modelV2', 'carState', 'radarState', 'controlsState', 'selfdriveState',
+                                                        'gpsLocation', 'gpsLocationExternal')}  # the map's position
     self.msgs['selfdriveState'].selfdriveState.personality = 'standard'
     self.alive = dict.fromkeys(self.msgs, True)
     self.valid = dict.fromkeys(self.msgs, True)
