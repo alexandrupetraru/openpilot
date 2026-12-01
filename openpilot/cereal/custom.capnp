@@ -270,6 +270,8 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
       stopAhead @16 :Bool;          # the model plans to stop with no car ahead
       coarseSteps @17 :Bool;        # ICBM may use 10 km/h steps (owner setting, after the on-car test)
       profile @18 :UInt8 = 1;       # Driving Personality in use (log.LongitudinalPersonality: 0 aggressive, 1 standard, 2 relaxed)
+      bendHold @19 :Bool;           # in or just before a bend: the set speed is not raised past the speed the car had
+      vHold @20 :Float32;           # m/s, the bend hold's cap, 255 when idle
     }
 
     enum LongState {
@@ -410,6 +412,7 @@ struct OnroadEventSP @0xda96579883444c35 {
     sccLongCurveAhead @30;  # SCC-L: re-engaged with a set speed far above a bend ahead
     blendfulEnabled @31;    # infiniteCable2 (its @26 / @27 were taken by Jetlink and SCC-L on this branch)
     blendfulDisabled @32;
+    sccLongCurve @33;       # SCC-L: slowing for, or holding the speed in, a bend (silent info)
   }
 }
 
@@ -503,6 +506,8 @@ struct BackupManagerSP @0xf98d843bfd7004a3 {
 
 struct CarStateSP @0xb86e6369214c01c8 {
   speedLimit @0 :Float32;
+  speedLimitAhead @1 :Float32;          # m/s, the most demanding lower limit on the car's likely route ahead, 0 for none
+  speedLimitAheadDistance @2 :Float32;  # m to it
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {

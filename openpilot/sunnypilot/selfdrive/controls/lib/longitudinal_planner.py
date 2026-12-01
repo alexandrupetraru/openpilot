@@ -33,11 +33,11 @@ class NoCurveSpeed:
 class LongitudinalPlannerSP:
   def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParamsSP, mpc):
     self.events_sp = EventsSP()
-    self.resolver = SpeedLimitResolver()
-    # stock ACC driven by ICBM: the camera may veto a map target its near field sees as a straight road
+    # stock ACC driven by ICBM: the camera may veto a map target its near field sees as a straight road, and a lower
+    # speed limit ahead is taken over before its sign (the stock ACC brakes gently and late)
     icbm = not CP.openpilotLongitudinalControl and CP.pcmCruise and not CP_SP.pcmCruiseSpeed
     self.scc = SmartCruiseControl(camera_gate=icbm, long_available=icbm)
-    self.resolver = SpeedLimitResolver()
+    self.resolver = SpeedLimitResolver(icbm=icbm)
     self.sla = SpeedLimitAssist(CP, CP_SP)
     self.generation = int(model_bundle.generation) if (model_bundle := get_active_bundle()) else None
     self.source = LongitudinalPlanSource.cruise
@@ -130,6 +130,7 @@ class LongitudinalPlannerSP:
     sccLong = smartCruiseControl.longControl
     sccLong.vTarget = float(V_CRUISE_UNSET)
     sccLong.vModel = sccLong.vCurve = float(V_CRUISE_UNSET)
+    sccLong.vHold = float(V_CRUISE_UNSET)
     if self.scc.long_active_mode:
       long = self.scc.long
       sccLong.available = True
@@ -151,6 +152,8 @@ class LongitudinalPlannerSP:
       sccLong.stopAhead = long.stop_ahead
       sccLong.coarseSteps = long.coarse_steps
       sccLong.profile = int(long.profile_raw)
+      sccLong.bendHold = long.bend_hold
+      sccLong.vHold = float(long.hold_v)
 
     # Speed Limit
     speedLimit = longitudinalPlanSP.speedLimit

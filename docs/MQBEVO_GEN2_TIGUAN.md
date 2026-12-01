@@ -170,6 +170,7 @@ stays with the car's own distance button (it is not used to cycle the profile).
 | Back up after a slowdown: wait | 1.6 s | 1.5 | 1.4 |
 | Behind a car, set speed kept over it by | 5 km/h | 7 | 10 |
 | A planned stop (under 70 km/h) lowers to | 25 km/h | 30 | 35 |
+| Reaches a bend's speed before it by (2026-12-01) | 1.5 s | 1.0 | 0.5 |
 
 **Standard is SCC-L with no profile chosen** (the same frame for frame, tested) and is never tuned. Relaxed and
 Aggressive were searched in closed loop (`tools/scc_long/tune_profiles.py`, 451 candidates each, SCC-L + ICBM + the
@@ -184,8 +185,9 @@ Re-searched on the fitted ACC (2026-11-28, below): the search's best was no bett
 against 9.69, by taking bends faster than its calm target; Aggressive 10.68 against 10.63), so the profiles are
 unchanged, and all three pass the hard rules on the fitted ACC, mountain and motorway roads included.
 
-Simulated on the fitted ACC (Fast Steps off unless noted; the same on both models, whose real differences only more
-drive logs will show):
+Simulated on the fitted ACC, before the 2026-12-01 changes below (far-bend gain, entry margin): bends now start
+slowing earlier (Fast Steps off unless noted; the same on both models, whose real differences only more drive logs
+will show):
 
 | | Relaxed | Standard | Aggressive |
 |---|---|---|---|
@@ -293,6 +295,53 @@ overridden) and missed bends (over 2.3 m/s^2 with no slowdown before). After a r
 **Recommended settings with SCC-L.** ICBM on, Hold Set Speed on, SCC-L on, SCC-Map on once Romania's OSM data is
 downloaded, Speed Limit Assist with your offset, set speed at your highest wanted speed. Turn off the car's own
 predictive / curve ACC if it is on (it stacks). Drive Cluj city / local first, then national roads, then motorway.
+
+## After the first long drive (2026-12-01)
+
+From the owner's night drive of 2026-11-30 (Relaxed, the big model, Cluj to Bucharest): curves slowed for late, speed
+limits taken only after the sign, the ACC racing toward the set speed in a bend when it lost the car ahead, a
+"Controls Mismatch" at the start and an "LKAS Fault: Restart the Car" late at night.
+
+* **Bends read gentler far ahead.** The model's curvature for a bend, against the curvature measured when the car got
+  there (252 bends of the owner's drives): right up to 3 s ahead, 0.90 at 5 s, 0.77 at 7 s, 0.70 at 8 s. At the 7-8 s
+  this ACC needs to slow from, a 50 km/h bend looked like 56-60 (a8, 58 km/h into a R ~55 m bend: started 1 s before
+  it, slowed inside it). SCC-L now divides by that median (`CURVE_GAIN`, held from 8 s). Replayed on the drives (1.5 h):
+  real bends start up to 2.3 s earlier; that bend now asks for 46 km/h from 2.3 s earlier, not 51.
+* **The bend's speed before the bend.** Each bend's speed is aimed at the profile's `entry_s` before its point: Relaxed
+  1.5 s, Standard 1.0, Aggressive 0.5. "Slow Down" is still judged on the real distance.
+* **Silent info:** while SCC-L slows for a bend, a small alert without sound: "Curve: slowing to 45 km/h", or "Curve:
+  holding 52 km/h" for the hold below.
+* **Bend hold (a car ahead lost in a bend).** Following a car close (2.5 s), over 30 km/h, with your set speed at least
+  8 km/h over the car's speed and over a bend's own speed: a bend coming within 4 s takes the set speed down to the
+  speed the car has (+2 km/h), or to what the bend takes gently (70 % of the profile's limit) if higher. It never
+  brakes the car and lets go 2 s after the last such bend. Closed loop: following at 50 with the set speed at 70, the
+  car ahead lost 10 m into a R 120 m bend: 52 km/h through it, against 57-58 without. Narrow on purpose: a hold in every
+  bend under the set speed tripled the slowdowns and presses on the owner's town drives for nothing.
+* Replayed on all the stored drives (1.5 h engaged): 37 slowdowns (26 before), 3 that looked unneeded (1 before: a 1 s
+  hold at 37 km/h while the driver accelerated, a 0.8 s 4 km/h dip at 125 km/h), 1 bend missed at 23 km/h (as before).
+
+**Speed limits ahead (stock ACC + ICBM).** The car's own map (PSD) knows the limits on its most likely route: on the
+night's drive it announced 12 of 13 drops that needed slowing, 400-2256 m ahead, the point within 45 m in 9 (else
+early). `SpeedLimitManager.get_speed_limit_ahead()` gives the most demanding lower one within 1.5 km (`carStateSP`
+`speedLimitAhead` / `speedLimitAheadDistance`); behind a fork only from roads of 70 km/h and more (in town the route guess
+fails at junctions: 13 of 28 listed there never came), and carried by the distance driven through a short ambiguous map
+match. The speed-limit resolver (ICBM cars only) takes it over once reaching limit + offset at the point needs 0.6 m/s^2
+of this ACC, counting its lag, the presses still to make and a 1 s margin, and only once the point has stayed where it is
+on the road for 1 s; it lets go when the source switches, 150 m past the point, or 2 s after the announcement went
+well before the point. 90 -> 50 with +19 km/h at the set speed: from about 290 m. Replayed on the night's drive: 6 early
+switches (from 103-770 m), all 6 limits came. OSM's own look-ahead was dead (a GPS wall-clock time taken against the
+monotonic clock); fixed, it is used the same way. **Set Speed Limit Source to Car First** (Settings -> Cruise -> Speed
+Limit): the comma was on Map First, where OSM (whose look-ahead sees only the next change) was the source 96 % of the time.
+Note: the car's map has a 60 zone on the A3 near 44.779, 26.246 where OSM says 130; with Car First the car slows there.
+
+**Faults.**
+* **LKAS Fault: Restart the Car** is the EPS reporting DISABLED or FAULT. On this Tiguan both are now a temporary fault:
+  "Steering Temporarily Unavailable", and openpilot engages again as soon as the rack reports ready, no restart. (The
+  minute it took after the restart that night was the comma rebooting: restarting the engine dropped its power.)
+* **Red alerts are kept now.** The night's two were gone by morning: the comma deletes old drives when /data is near
+  its 5 GB floor. Any take-over alert while engaged, or a fault that blocks engaging (Controls Mismatch, LKAS Fault,
+  relay, CAN), marks the segment preserved (the deleter keeps it and the two before) and writes
+  `selfdrived.fault_report` to the text log (events, panda state, steering state). Send the drive after the next one.
 
 ## The car's own Lane Assist overrides openpilot (2026-11-23)
 

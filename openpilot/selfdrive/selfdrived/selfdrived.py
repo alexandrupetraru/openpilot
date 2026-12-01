@@ -32,6 +32,7 @@ from openpilot.sunnypilot.selfdrive.car.car_specific import CarSpecificEventsSP
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.controller import IntelligentCruiseButtonManagement, PLAN_STALE_FRAMES
 from openpilot.sunnypilot.selfdrive.selfdrived.button_state_tracker import ButtonStateTracker
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
+from openpilot.sunnypilot.selfdrive.selfdrived.fault_report import FaultReport
 from openpilot.sunnypilot.selfdrive.selfdrived.jetlink_events import JetlinkEvents
 
 REPLAY = "REPLAY" in os.environ
@@ -198,6 +199,7 @@ class SelfdriveD:
     self.jetlink_events = JetlinkEvents()
 
     self.mads = ModularAssistiveDrivingSystem(self)
+    self.fault_report = FaultReport()
     self.icbm = IntelligentCruiseButtonManagement(self.CP, self.CP_SP)
 
     self.car_events_sp = CarSpecificEventsSP(self.CP, self.CP_SP)
@@ -689,6 +691,12 @@ class SelfdriveD:
       self.enabled, self.active = self.state_machine.update(self.events)
     if not self.CP.notCar:
       self.mads.update(CS)
+    # a red alert keeps its drive from the deleter and leaves a report in the text log
+    try:
+      self.fault_report.update(self.events, self.events_sp, self.sm, CS, self.enabled or self.mads.active,
+                               self.mismatch_counter, self.mads.lateral_mismatch_counter)
+    except Exception:
+      cloudlog.exception("selfdrived.fault_report failed")
     self.update_alerts(CS)
 
     self.button_state_tracker.update(CS)

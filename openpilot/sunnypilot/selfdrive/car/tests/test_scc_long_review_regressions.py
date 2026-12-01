@@ -105,9 +105,14 @@ class TestSccLongReviewRegressions(OpenpilotTestCase):
       loop = Loop(72, 72, road).drive(until_s=460.)
       alone = loop.peak_lat if alone is None else alone
       # slowed for just as without the sweeper (was 8.75 m/s^2 with the R 175 m one). From 72 km/h this ACC (0.8 m/s^2)
-      # cannot reach the R 45 m bend's speed in the plan's 10 s: "Slow Down" comes 5 s and more ahead
+      # cannot reach the R 45 m bend's speed in the plan's 10 s: "Slow Down" comes 5 s and more ahead. With the
+      # far-bend correction (2026-12-01) the sweeper is already slowed for, and the hairpin is reached in time: no alert
+      # is needed then, as long as the bend is taken within the profile's limit
       assert loop.peak_lat <= alone + 0.1 and loop.peak_lat < 3.6, (sweeper, loop.peak_lat)
-      assert loop.alert_at is not None and 400. - loop.alert_at >= 5. * 72 / 3.6, (sweeper, loop.alert_at)
+      warned = loop.alert_at is not None and 400. - loop.alert_at >= 5. * 72 / 3.6
+      assert warned or loop.peak_lat <= lc.A_LAT_V[0], (sweeper, loop.alert_at, loop.peak_lat)
+      if sweeper is None:
+        assert warned, loop.alert_at
 
   def test_a_stop_ahead_at_speed_only_chimes(self):
     for b in (1.2, 1.8):

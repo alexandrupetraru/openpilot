@@ -453,10 +453,11 @@ class TestSccLongLandingAndProjection(OpenpilotTestCase):
       d.run(frames(2.), curvature=bend(120., 100., 183.), drive=False)
       assert d.c.active and d.c.reason == LongReason.curve, big
       assert d.c.output_v_target / KPH <= 74, d.c.output_v_target / KPH
-      # the same car not accelerating: nothing to do yet
+      # the same car not accelerating: at most the far-bend correction's early trim (the bend is 6 s out, where the
+      # model reads bends ~16 % gentle; this plan is exact), never the accelerating car's slowdown
       d = Drive(71, ceiling_kph=90, big=big, a_ego=0., cluster=71 * KPH)
       d.run(frames(2.), curvature=bend(120., 100., 183.), drive=False)
-      assert not d.c.active, big
+      assert not d.c.active or d.c.output_v_target / KPH >= 63, (big, d.c.output_v_target / KPH)
 
   def test_a_bend_tighter_than_the_acc_can_slow_for_is_announced(self):
     d = Drive(50)

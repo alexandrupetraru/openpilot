@@ -20,6 +20,20 @@ SpeedLimitSource = custom.LongitudinalPlanSP.SpeedLimit.Source
 
 ALL_SOURCES = tuple(SpeedLimitSource.schema.enumerants.values())
 
+# Stock ACC driven by ICBM (icbm=True): a lower limit ahead is taken over before its sign, so the car is at the limit
+# plus the offset at the sign, not 80-600 m after it (the owner's Bucharest drive, 2026-11-30, on the fitted ACC). The
+# source's limit becomes the lower one once reaching limit + offset there needs AHEAD_DECEL from the ACC, counting its
+# lag, the presses still to make and a margin; the ACC's braking for a lowered set speed tops out at ~0.8 m/s^2
+AHEAD_DECEL = 0.6            # m/s^2
+AHEAD_MARGIN_S = 1.0         # s over the ACC's lag and the presses still needed
+AHEAD_APPROACH_S = 1.0       # the point must stay where it is on the road (come closer as the car drives) this long
+AHEAD_APPROACH_TOL_M = 15.   # ... within this, plus AHEAD_APPROACH_TOL_FRAC of its distance (the maps' own jitter)
+AHEAD_APPROACH_TOL_FRAC = 0.2
+AHEAD_PAST_M = 150.          # held at most this far past its point when the source has not switched by then
+AHEAD_LOST_M = 30.           # the announcement gone this far before its point: the car took another way, let go ...
+AHEAD_LOST_S = 2.            # ... once gone this long (the car's map drops it for a moment while it re-matches the car:
+                             # let go at once, the A3's 60 zone was taken and dropped three times on the way to it)
+
 
 class SpeedLimitResolver:
   limit_solutions: dict[custom.LongitudinalPlanSP.SpeedLimit.Source, float]
@@ -33,9 +47,13 @@ class SpeedLimitResolver:
   source: custom.LongitudinalPlanSP.SpeedLimit.Source
   speed_limit_offset: float
 
-  def __init__(self):
+  def __init__(self, icbm: bool = False):
     self.params = Params()
     self.frame = -1
+    self.icbm = icbm
+    self.v_cluster = 0.
+    self._odometer = 0.  # m driven, for where on the road a point ahead is
+    self._ahead = {source: self._ahead_reset() for source in ALL_SOURCES}
 
     self._gps_location_service = get_gps_location_service(self.params)
     self.limit_solutions = {}  # Store for speed limit solutions from different sources
@@ -97,14 +115,65 @@ class SpeedLimitResolver:
       self.offset_value = self.params.get("SpeedLimitValueOffset", return_default=True)
 
   def _get_speed_limit_offset(self) -> float:
+    return self._offset_for(self.speed_limit)
+
+  def _offset_for(self, speed_limit: float) -> float:
     if self.offset_type == OffsetType.off:
       return 0
     elif self.offset_type == OffsetType.fixed:
       return float(self.offset_value * (CV.KPH_TO_MS if self.is_metric else CV.MPH_TO_MS))
     elif self.offset_type == OffsetType.percentage:
-      return float(self.offset_value * 0.01 * self.speed_limit)
+      return float(self.offset_value * 0.01 * speed_limit)
     else:
       raise NotImplementedError("Offset not supported")
+
+  @staticmethod
+  def _message_age(sm: messaging.SubMaster, service: str) -> float:
+    try:
+      return max(0., time.monotonic() - sm.logMonoTime[service] * 1e-9)
+    except (AttributeError, KeyError, TypeError):
+      return 0.
+
+  @staticmethod
+  def _ahead_reset() -> dict:
+    return {'limit': 0., 'point': 0., 'frames': 0, 'unseen': 0, 'held_limit': 0., 'held_point': 0.}
+
+  def _apply_ahead(self, source, current: float, ahead: float, ahead_distance: float) -> None:
+    """ICBM: take over a source's lower limit ahead early enough for the stock ACC. Sets limit_solutions[source] to it
+    while held; holds until the source switches (its own limit at or under it), AHEAD_PAST_M past the point, or the
+    announcement vanishing well before the point."""
+    from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.long_controller import (
+      ACC_LAG, PRESS_RATE_KPH, acc_gap, required_decel)
+    st = self._ahead[source]
+    seen = ahead > 0. and ahead_distance > 0. and (current <= 0. or ahead < current - 0.1)
+    st['unseen'] = 0 if seen else st['unseen'] + 1
+    if seen:
+      point = self._odometer + ahead_distance
+      tol = AHEAD_APPROACH_TOL_M + AHEAD_APPROACH_TOL_FRAC * ahead_distance
+      if st['frames'] > 0 and abs(ahead - st['limit']) < 0.1 and abs(point - st['point']) <= tol:
+        st['frames'] += 1
+      else:
+        st['frames'] = 1
+        st['limit'] = ahead
+      st['point'] = point
+      # the same point, seen long enough, and now is when the ACC has to start: take it over
+      if st['frames'] >= int(AHEAD_APPROACH_S / DT_MDL) and (st['held_limit'] <= 0. or ahead < st['held_limit'] - 0.1):
+        target = ahead + self._offset_for(ahead)
+        if target < self.v_ego:
+          lag = ACC_LAG + max(0., self.v_cluster - (self.v_ego - acc_gap(AHEAD_DECEL))) / (PRESS_RATE_KPH * CV.KPH_TO_MS)
+          if required_decel(self.v_ego, target, ahead_distance, lag + AHEAD_MARGIN_S) >= AHEAD_DECEL:
+            st['held_limit'], st['held_point'] = ahead, point
+    else:
+      st['frames'] = 0
+    if st['held_limit'] > 0.:
+      switched = 0. < current <= st['held_limit'] + 0.1
+      passed = self._odometer > st['held_point'] + AHEAD_PAST_M
+      lost = st['unseen'] >= int(AHEAD_LOST_S / DT_MDL) and self._odometer < st['held_point'] - AHEAD_LOST_M
+      if switched or passed or lost:
+        st['held_limit'] = st['held_point'] = 0.
+      else:
+        self.limit_solutions[source] = min(current, st['held_limit']) if current > 0. else st['held_limit']
+        self.distance_solutions[source] = max(0., st['held_point'] - self._odometer)
 
   def _reset_limit_sources(self, source: custom.LongitudinalPlanSP.SpeedLimit.Source) -> None:
     self.limit_solutions[source] = 0.
@@ -112,19 +181,23 @@ class SpeedLimitResolver:
 
   def _get_from_car_state(self, sm: messaging.SubMaster) -> None:
     self._reset_limit_sources(SpeedLimitSource.car)
-    self.limit_solutions[SpeedLimitSource.car] = sm['carStateSP'].speedLimit
+    car = sm['carStateSP']
+    self.limit_solutions[SpeedLimitSource.car] = car.speedLimit
     self.distance_solutions[SpeedLimitSource.car] = 0.
+    if self.icbm:
+      self._apply_ahead(SpeedLimitSource.car, car.speedLimit, car.speedLimitAhead, car.speedLimitAheadDistance)
 
   def _get_from_map_data(self, sm: messaging.SubMaster) -> None:
     self._reset_limit_sources(SpeedLimitSource.map)
     self._process_map_data(sm)
 
   def _process_map_data(self, sm: messaging.SubMaster) -> None:
-    gps_data = sm[self._gps_location_service]
     map_data = sm['liveMapDataSP']
 
-    gps_fix_age = time.monotonic() - gps_data.unixTimestampMillis * 1e-3
-    if gps_fix_age > LIMIT_MAX_MAP_DATA_AGE:
+    # ages from when the messages were sent, on the monotonic clock. The GPS fix's own time is GPS (wall clock) time:
+    # taken against the monotonic clock it gave an age of about -1.7e9 s, so stale map data was never dropped and the
+    # distance to the limit ahead never came within reach
+    if self._message_age(sm, self._gps_location_service) > LIMIT_MAX_MAP_DATA_AGE:
       return
 
     speed_limit = map_data.speedLimit if map_data.speedLimitValid else 0.
@@ -133,16 +206,17 @@ class SpeedLimitResolver:
     self._calculate_map_data_limits(sm, speed_limit, next_speed_limit)
 
   def _calculate_map_data_limits(self, sm: messaging.SubMaster, speed_limit: float, next_speed_limit: float) -> None:
-    gps_data = sm[self._gps_location_service]
     map_data = sm['liveMapDataSP']
 
-    distance_since_fix = self.v_ego * (time.monotonic() - gps_data.unixTimestampMillis * 1e-3)
+    distance_since_fix = self.v_ego * self._message_age(sm, 'liveMapDataSP')
     distance_to_speed_limit_ahead = max(0., map_data.speedLimitAheadDistance - distance_since_fix)
 
     self.limit_solutions[SpeedLimitSource.map] = speed_limit
     self.distance_solutions[SpeedLimitSource.map] = 0.
 
-    # FIXME-SP: this is not working as expected
+    if self.icbm:
+      self._apply_ahead(SpeedLimitSource.map, speed_limit, next_speed_limit, distance_to_speed_limit_ahead)
+      return
     if 0. < next_speed_limit < self.v_ego:
       adapt_time = (next_speed_limit - self.v_ego) / LIMIT_ADAPT_ACC
       adapt_distance = self.v_ego * adapt_time + 0.5 * LIMIT_ADAPT_ACC * adapt_time ** 2
@@ -180,6 +254,12 @@ class SpeedLimitResolver:
 
   def update(self, v_ego: float, sm: messaging.SubMaster) -> None:
     self.v_ego = v_ego
+    self._odometer += max(v_ego, 0.) * DT_MDL
+    if self.icbm:
+      try:
+        self.v_cluster = float(sm['carState'].cruiseState.speedCluster)
+      except (KeyError, AttributeError, TypeError, ValueError):
+        self.v_cluster = 0.
     self.update_params()
 
     self.speed_limit, self.distance, self.source = self._resolve_limit_sources(sm)

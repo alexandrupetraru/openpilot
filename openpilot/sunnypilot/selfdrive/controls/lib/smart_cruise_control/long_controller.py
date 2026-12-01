@@ -96,6 +96,33 @@ A_LAT_V = [2.4, 1.8]     # m/s^2; PROVISIONAL (the owner's braked curves). The s
                          # there (39 / 39 km/h median), so the model term, not this, follows the road's conditions
 CURVE_PERSIST_NEAR_S = 0.3
 CURVE_PERSIST_FAR_S = 0.5
+# The model reads a bend gentler the further ahead it is (zoompilot saw the same). Fitted 2026-12-01 on 252 bends the
+# owner drove (routes 94-97, a8, a9: Cluj on snow, national roads and motorway at night, the big model nearly always):
+# the model's curvature for a bend's tightest spot against the curvature measured there (yaw rate / speed), median by
+# how far ahead in plan time: 1.0 up to 3 s, 0.95 at 4, 0.90 at 5, 0.84 at 6, 0.77 at 7, 0.70 at 8, 0.53 at 10. So at the
+# 7-8 s this ACC needs to slow from, a 50 km/h bend read as 56-60 km/h (a8 2319-2325 s: first seen 117 m out at 57 km/h,
+# started 1 s before the bend at 51). The curve term divides by the median, held from 8 s (further out it is mostly noise)
+CURVE_GAIN_T = [3., 4., 5., 6., 7., 8.]
+CURVE_GAIN = [1., 1.05, 1.11, 1.19, 1.30, 1.43]
+ENTRY_S = 1.0              # s: a bend's speed is reached this long before its point, so the car slows before the bend,
+                           # not in it
+# Bend hold: following a car at 50 with the set speed at 70, the radar loses it in the bend and the ACC goes for 70 in
+# the bend (the owner, 2026-11-30). So while following a car close, with the set speed well over the car's speed, a
+# bend coming within HOLD_T that the set speed would take too fast (over its speed at the profile's limit) takes the set
+# speed down to the speed the car has (plus a margin), or to the speed the bend takes gently (HOLD_FRACTION of the
+# limit) if that is higher. Once on, it lasts, lead or not, until no such bend has been in view for HOLD_RELEASE_S.
+# Narrow on purpose: on the owner's drives a hold in every bend under the set speed was 3x the slowdowns and presses
+# (82 events in 1.5 h, against 26), nearly all of them gentle town bends behind traffic
+HOLD_T = 4.0               # s of plan: inside the near field the model reads bends right (1.0 +- 0.1 to 3 s)
+HOLD_FRACTION = 0.7        # of the profile's lateral limit: the speed a bend takes gently
+HOLD_MARGIN_KPH = 2.
+HOLD_RAISE_KPH = 2.        # a hold goes up (a gentler stretch of the bend) only by this much at a time
+HOLD_RELEASE_S = 2.0       # no bend in view this long: the hold lets go (a winding road keeps one hold, not one a bend)
+HOLD_MIN_GAP_KPH = 8.      # the set speed this far over the car's speed: what a lost lead would surge toward
+HOLD_OVER_KPH = 5.         # the set speed this far over the bend's speed: a surge would take the bend too fast
+HOLD_MIN_V_KPH = 30.       # under this the ACC's surge is mild; town traffic is not held
+HOLD_LEAD_GAP_S = 2.5      # following: a lead this close (time gap)
+HOLD_LEAD_RECENT_S = 3.    # ... now or this recently (the radar loses it in the bend)
 
 # --- stop term ---------------------------------------------------------------------------------------------------------
 STOP_PLAN_KPH = 15.          # a plan under this is a stop
@@ -164,6 +191,7 @@ class Profile:
   stop_target_kph: float        # where a planned stop takes the set speed (the driver brakes)
   release_s: float              # a running slowdown lets go once the demand has been above it this long
   restore_delay_s: float        # ICBM's wait before raising the set speed back (SCC-L only)
+  entry_s: float = ENTRY_S      # s before a bend's point its speed is reached
 
 
 # Standard is SCC-L with no profile chosen and is never tuned. Relaxed and Aggressive were searched in closed loop
@@ -174,11 +202,12 @@ class Profile:
 # margin over a lead are preferences, not tuned. Re-searched on the fitted ACC (2026-11-28, 501 candidates each): the
 # best was no better on held-out roads (Relaxed 9.67 vs 9.69, only by taking bends faster than its calm target;
 # Aggressive 10.68 vs 10.63), so these stand, and pass every hard rule there. Re-run the search after each refit.
+# entry_s (2026-12-01, the owner on Relaxed: "slow before the curve, not in it"): a preference like the stop target.
 PROFILES = {
-  Personality.relaxed: Profile("relaxed", (2.2, 1.8), 0.23, 4.5, 5., 25., 0.9, 1.6),
+  Personality.relaxed: Profile("relaxed", (2.2, 1.8), 0.23, 4.5, 5., 25., 0.9, 1.6, 1.5),
   Personality.standard: Profile("standard", (A_LAT_V[0], A_LAT_V[1]), A_START, MIN_DROP_KPH, LEAD_MARGIN_KPH,
-                                STOP_TARGET_KPH, RELEASE_S, 1.5),
-  Personality.aggressive: Profile("aggressive", (3.0, 2.0), 0.42, 5., 10., 35., 0.12, 1.4),
+                                STOP_TARGET_KPH, RELEASE_S, 1.5, ENTRY_S),
+  Personality.aggressive: Profile("aggressive", (3.0, 2.0), 0.42, 5., 10., 35., 0.12, 1.4, 0.5),
 }
 STANDARD = PROFILES[Personality.standard]
 
@@ -270,7 +299,7 @@ def read_plan(inp: LongInputs):
     return []
   near_t = NEAR_T_BIG if inp.big else NEAR_T
   anchored = v + float(np.clip(inp.v_ego - v[0], -ANCHOR_MAX, ANCHOR_MAX))
-  kappa = np.abs(r) / np.maximum(v, V_KAPPA_MIN)
+  kappa = np.abs(r) / np.maximum(v, V_KAPPA_MIN) * np.interp(t, CURVE_GAIN_T, CURVE_GAIN)
   return [(float(x[i]), float(anchored[i]), float(kappa[i]), bool(t[i] <= near_t), float(t[i]), bool(r[i] > 0.), float(v[i]))
           for i in range(n) if 0. < t[i] <= T_MAX_CURVE]
 
@@ -458,6 +487,11 @@ class SmartCruiseControlLong:
     self.plan_consistent = True
     self.ceiling_frames = 0   # frames the running event's output has been held at the ceiling
     self.last_out = V_CRUISE_UNSET
+    self.hold_v = V_CRUISE_UNSET     # the bend hold's cap
+    self.hold_entry = None           # the lowest speed the car has had since the hold began
+    self.hold_release_frames = 0
+    self.bend_hold = False           # published: the hold is what SCC-L asks for now
+    self.lead_recent_frames = 10 ** 6  # frames since a lead was last seen
 
     # published
     self.state = LongState.disabled
@@ -489,6 +523,51 @@ class SmartCruiseControlLong:
       term.reset()
     self.slow_down_frames = 0
     self.stop_frames = 0
+    self.hold_v = V_CRUISE_UNSET
+    self.hold_entry = None
+    self.hold_release_frames = 0
+    self.bend_hold = False
+
+  def _bend_hold(self, curve_pts, inp: LongInputs, prof: Profile, lane_change: bool) -> float:
+    """The cap that keeps a car following another from speeding up into or through a bend when the radar loses the
+    lead there: the lowest speed it has had since the bend came within HOLD_T (plus a margin), or the speed the bend
+    takes gently if that is higher. V_CRUISE_UNSET when not holding. Starts only while following a car close, over
+    HOLD_MIN_V_KPH, with the set speed HOLD_MIN_GAP_KPH over the car's speed and over the bend's speed; once on, it lasts
+    until no such bend has been in view for HOLD_RELEASE_S, lead or not. Not in a lane change or overtake."""
+    lead_close = inp.lead and inp.lead_d <= max(HOLD_LEAD_GAP_S * inp.v_ego, LEAD_MIN_DIST)
+    self.lead_recent_frames = 0 if lead_close else self.lead_recent_frames + 1
+    following = self.lead_recent_frames <= frames(HOLD_LEAD_RECENT_S)
+    # the driver's set speed: where the ACC goes once the lead is gone and ICBM has raised the set speed back. Not the
+    # car's set speed now, which the hold itself lowers (judged on that, the hold let go of itself in the bend)
+    surge_v = inp.ceiling if inp.ceiling < V_CRUISE_UNSET else inp.cluster
+    gentle_v = None
+    for _, target, _, _, kappa, t in curve_pts:
+      # target: the point's speed at the profile's limit. A bend counts when the set speed would take it too fast
+      if t > HOLD_T or target >= surge_v - HOLD_OVER_KPH * KPH:
+        continue
+      v_gentle = math.sqrt(HOLD_FRACTION * a_lat_limit(target, prof) / kappa)
+      gentle_v = v_gentle if gentle_v is None else min(gentle_v, v_gentle)
+    starts = following and inp.v_ego >= HOLD_MIN_V_KPH * KPH and surge_v - inp.v_ego >= HOLD_MIN_GAP_KPH * KPH
+    if gentle_v is not None and not lane_change and (self.hold_v < V_CRUISE_UNSET or starts):
+      self.hold_release_frames = 0
+      # the lowest speed the car has had since the hold began: slowed for a bend's apex, it does not speed back up to
+      # where it came from on the way out, only to what the rest of the bend takes gently
+      v_now = max(inp.v_ego, MIN_V)
+      self.hold_entry = v_now if self.hold_entry is None else min(self.hold_entry, v_now)
+      # never under the speed the car has: a hold stops speeding up, it never brakes (following a car that speeds up
+      # again in the bend, the car keeps up with it; the set speed is not raced ahead of it)
+      cap = max(self.hold_entry + HOLD_MARGIN_KPH * KPH, gentle_v, inp.v_ego)
+      # down at once, up only by a step (a gentler stretch of the bend) so the presses do not hunt
+      if self.hold_v >= V_CRUISE_UNSET or cap < self.hold_v or cap >= self.hold_v + HOLD_RAISE_KPH * KPH:
+        self.hold_v = cap
+    elif self.hold_v < V_CRUISE_UNSET:
+      self.hold_release_frames += 1
+      if lane_change or self.hold_release_frames >= frames(HOLD_RELEASE_S):
+        self.hold_v = V_CRUISE_UNSET
+        self.hold_entry = None
+    if self.hold_v < V_CRUISE_UNSET:
+      self.hold_v = max(self.hold_v, inp.v_ego)  # a hold never brakes, letting go included
+    return self.hold_v
 
   def _update_trust(self, inp: LongInputs) -> None:
     if not inp.model_ok or inp.big != self.big:
@@ -551,16 +630,24 @@ class SmartCruiseControlLong:
 
     # curve: a bend's speed at the lateral limit, the safety net (trusted or not)
     curve_pts = []
-    for dist, _, kappa, near, _, left, _ in points:
+    for dist, _, kappa, near, t, left, _ in points:
       if kappa <= 1e-4:
         continue
       vc = math.sqrt(a_lat_limit(inp.v_ego, prof) / kappa)
-      curve_pts.append((dist, math.sqrt(a_lat_limit(vc, prof) / kappa), near, left, kappa))
+      curve_pts.append((dist, math.sqrt(a_lat_limit(vc, prof) / kappa), near, left, kappa, t))
+    # aimed at: each point's speed reached the profile's entry_s before it, so the car slows before the bend, not in it
+    entry_pts = [(max(d - target * prof.entry_s, 0.), target, near, left, kappa, t)
+                 for d, target, near, left, kappa, t in curve_pts]
     # a start only on a point that really needs slowing for: a gentle bend being driven never hides a sharp one ahead
-    curve_start = binding(curve_pts, inp, lag, min_drop=prof.min_drop_kph * KPH, project=True)
-    curve_demand, curve_cand = envelope(curve_pts, inp, lag)
+    curve_start = binding(entry_pts, inp, lag, min_drop=prof.min_drop_kph * KPH, project=True)
+    curve_demand, curve_cand = envelope(entry_pts, inp, lag)
+    # where the bend is on the road (its approach is checked), not where its speed is aimed at
     curve_onset = onset_distance([(pt[0], pt[1]) for pt in curve_pts], inp.v_ego - prof.min_drop_kph * KPH)
     v_curve = self.curve.update(curve_start, curve_onset, curve_demand, curve_cand, inp.v_ego, may_start, prof)
+    # bend hold: not speeding up into or through a bend; the lower of the two is the curve's demand
+    v_hold = self._bend_hold(curve_pts, inp, prof, lane_change)
+    self.bend_hold = v_hold < v_curve
+    v_curve = min(v_curve, v_hold)
 
     # stop: the model plans to stop with no car ahead
     # a stop on the plan's own speeds too: shifting the plan to the measured speed never turns a stop into a slowdown
@@ -619,11 +706,16 @@ class SmartCruiseControlLong:
     out = self._under_ceiling(outputs[reason], inp.ceiling, prof)  # ICBM takes the min with the ceiling
     binding_term = {LongReason.model: self.model, LongReason.curve: self.curve, LongReason.stop: self.stop}[reason]
     cand = binding_term.candidate if out < V_CRUISE_UNSET else None
+    if reason == LongReason.curve and self.bend_hold:
+      cand = None  # a hold has no point to brake for
+    self.bend_hold = self.bend_hold and reason == LongReason.curve and out < V_CRUISE_UNSET
     self.reason = reason if out < V_CRUISE_UNSET else LongReason.none
 
     # alerts: the road needs more braking than the stock ACC gives, from this frame's points only
-    hard = [c for c in (self.curve.candidate if self.curve.active else None, self.stop.candidate if self.stop.active else None,
-                        self.model.candidate if self.model.active else None, curve_start) if c is not None]
+    # judged on where the bends really are: the entry margin is a comfort choice, not braking the ACC lacks
+    curve_alert = binding(curve_pts, inp, lag, min_drop=prof.min_drop_kph * KPH, project=True)
+    hard = [c for c in (curve_alert, self.stop.candidate if self.stop.active else None,
+                        self.model.candidate if self.model.active else None) if c is not None]
     hardest = max(hard, key=lambda c: c.a_req, default=None)
     needs = hardest is not None and hardest.a_req > ACC_DECEL_CAP + SLOW_DOWN_MARGIN and \
             inp.v_ego - hardest.target >= SLOW_DOWN_DROP_KPH * KPH
@@ -741,3 +833,5 @@ class SmartCruiseControlLong:
       events_sp.add(EventNameSP.sccLongCurveAhead)
     if self.stop_ahead:
       events_sp.add(EventNameSP.sccLongStopAhead)
+    if self.active and self.reason == LongReason.curve:
+      events_sp.add(EventNameSP.sccLongCurve)  # silent: what it is doing about the bend

@@ -27,6 +27,19 @@ EVENT_NAME_SP = {v: k for k, v in EventNameSP.schema.enumerants.items()}
 IS_MICI = HARDWARE.get_device_type() == 'mici'
 
 
+def scc_long_curve_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+  # SCC-L slowing for a bend, or holding the speed through it: silent, small, below every other alert
+  long = sm['longitudinalPlanSP'].smartCruiseControl.longControl
+  speed = round(long.vTarget * (CV.MS_TO_KPH if metric else CV.MS_TO_MPH))
+  unit = "km/h" if metric else "mph"
+  message = f"Curve: holding {speed} {unit}" if long.bendHold else f"Curve: slowing to {speed} {unit}"
+  return Alert(
+    message,
+    "",
+    AlertStatus.normal, AlertSize.small,
+    Priority.LOWEST, VisualAlert.none, AudibleAlert.none, .2)
+
+
 def speed_limit_adjust_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
   speedLimit = sm['longitudinalPlanSP'].speedLimit.resolver.speedLimit
   speed = round(speedLimit * (CV.MS_TO_KPH if metric else CV.MS_TO_MPH))
@@ -293,6 +306,10 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       "Brake to stop",
       AlertStatus.userPrompt, AlertSize.mid,
       Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .2),
+  },
+
+  EventNameSP.sccLongCurve: {
+    ET.WARNING: scc_long_curve_alert,
   },
 
   EventNameSP.sccLongCurveAhead: {
