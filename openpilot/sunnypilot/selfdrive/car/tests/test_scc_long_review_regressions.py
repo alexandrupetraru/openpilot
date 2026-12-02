@@ -128,6 +128,32 @@ class TestSccLongReviewRegressions(OpenpilotTestCase):
         assert min(st for _, _, st in loop.trace) == 85, (b, v_first)  # never lowered
         assert chimed, (b, v_first)
 
+  def test_in_town_a_stop_at_speed_goes_to_20(self):
+    # owner choice 2026-12-02: in town (the car's map) a stop lowers to 20 km/h at any speed, a 75 km/h boulevard too;
+    # the same stop out of town only chimes (test_a_stop_ahead_at_speed_only_chimes)
+    # (the ACC's 0.8 m/s^2 cannot stop from 75 in the model's ~150 m: the set speed follows the car down toward 20, the
+    # chime has the driver brake)
+    for street_type, lowered in ((1, True), (2, False)):
+      class TownLoop(Loop):
+        def plan(self):
+          return stop_plan(self.car.v, self.car.s, 1.5, 600., None)
+
+        def extra_inputs(self, street_type=street_type):
+          return {"street_type": street_type}
+      loop = TownLoop(75, 75)
+      chimed, targets = False, []
+      while loop.car.s < 560.:
+        loop.step()
+        chimed |= loop.scc.stop_ahead
+        if loop.scc.stop.active and loop.scc.stop.candidate is not None:
+          targets.append(loop.scc.stop.candidate.target)
+      lowest = min(st for _, _, st in loop.trace)
+      assert chimed, street_type
+      if lowered:
+        assert targets and abs(min(targets) - 20 * KPH) < 1e-6 and lowest <= 50, (lowest, targets[:3])
+      else:
+        assert not targets and lowest == 75, lowest
+
   def test_a_short_curvature_glitch_at_speed_never_gets_fast_steps(self):
     for radius in (150., 300.):
       class GlitchLoop(Loop):

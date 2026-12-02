@@ -272,7 +272,8 @@ class SmartCruiseControlMap:
 
   def update(self, sm: messaging.SubMaster, long_enabled: bool, long_override: bool, v_ego, a_ego, v_cruise,
              camera=None) -> None:
-    """`camera`: (model_ok, big, yaw rate, speed and time arrays of the model's plan), for the camera gate."""
+    """`camera`: (model_ok, big, yaw rate, speed and time arrays of the model's plan, model swaps), for the camera
+    gate."""
     self.long_enabled = long_enabled
     self.long_override = long_override
     self.v_ego = v_ego
@@ -285,9 +286,10 @@ class SmartCruiseControlMap:
 
     self.is_enabled, self.is_active = self._update_state_machine()
     if self.camera_gate is not None and camera is not None:
-      model_ok, big, rate_z, vel_x, t = camera
+      model_ok, big, rate_z, vel_x, t, *rest = camera
+      swaps = rest[0] if rest else 0
       point = self.target_point() if self.is_active else None
-      self.camera_veto = self.camera_gate.update(model_ok, big, rate_z, vel_x, t, v_ego, point, self.target_distance)
+      self.camera_veto = self.camera_gate.update(model_ok, big, rate_z, vel_x, t, v_ego, point, self.target_distance, swaps)
     else:
       self.camera_veto = False
 

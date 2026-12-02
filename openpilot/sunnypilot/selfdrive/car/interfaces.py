@@ -89,8 +89,10 @@ def _cleanup_unsupported_params(CP: structs.CarParams, CP_SP: structs.CarParamsS
     cloudlog.warning("SCC-L needs stock ACC with ICBM, cleaning up params")
     params.remove("SmartCruiseControlLong")
     params.remove("SccLongCoarseSteps")
+    params.remove("SccLongCrestBothMaps")
   elif CP.brand != "volkswagen":
     params.remove("SccLongCoarseSteps")  # 10 km/h rocker steps: VW only
+    params.remove("SccLongCrestBothMaps")  # the car's own map, one of the two: VW only
 
   set_speed_limit_assist_availability(CP, CP_SP, params)
 

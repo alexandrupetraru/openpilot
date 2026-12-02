@@ -6,8 +6,11 @@ See the LICENSE.md file in the root directory for more details.
 
 SCC-L in the planner: built only for stock ACC + ICBM cars; with its toggle off everything runs exactly as before
 (SCC-Vision, SCC-Map and what is published); with it on (and Hold Set Speed), SCC-Vision idles with its own toggle
-untouched, the camera-gated map still runs, and SCC-L publishes. The toggle is read only while disengaged.
+untouched, the camera-gated map still runs, and SCC-L publishes. The toggle is read only while disengaged. With SCC-Map
+on too, mapd's MapCurvatures and the fused fix (gpsLocationSP) reach SCC-L as map bends, and SCC-Map's own target is
+no longer applied.
 """
+import json
 import random
 
 from opendbc.car.structs import car
@@ -16,6 +19,8 @@ from openpilot.cereal import custom
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
+from openpilot.sunnypilot.selfdrive.car.tests.map_sim import Road, mapd_curvatures
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.map_bends import MapState
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.smart_cruise_control import SmartCruiseControl
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.tests.test_long_controller import T, road_plan, bend
 
@@ -25,7 +30,8 @@ VisionState = custom.LongitudinalPlanSP.SmartCruiseControl.VisionState
 class SM:
   def __init__(self):
     self.msgs = {s: messaging.new_message(s) for s in ('modelV2', 'carState', 'radarState', 'controlsState', 'selfdriveState',
-                                                        'gpsLocation', 'gpsLocationExternal', 'gpsLocationSP')}  # the map's position
+                                                        'gpsLocation', 'gpsLocationExternal', 'gpsLocationSP',  # the map's position
+                                                        'modelDataV2SP')}
     self.msgs['selfdriveState'].selfdriveState.personality = 'standard'
     self.alive = dict.fromkeys(self.msgs, True)
     self.valid = dict.fromkeys(self.msgs, True)
@@ -43,6 +49,28 @@ class SM:
     cs.vEgo, cs.vCruise = v, vcruise_kph
     cs.cruiseState.speedCluster = vcruise_kph / 3.6
     self.msgs['controlsState'].controlsState.curvature = curvature(s)
+
+
+MAP_ROAD = Road([(500., None, 0), (60., 50., 1), (500., None, 0)])  # an R50 bend 500 m on
+
+
+def mapd_params(road: Road | None = MAP_ROAD) -> Params:
+  """mapd's params as SCC-Map reads them, MapCurvatures for the road (none: mapd has no path). A test's own Params, not
+  the device's /dev/shm ones mapd writes; a real store, so a key params_keys.h lacks fails here as it would on the car."""
+  mem = Params()
+  if road is None:
+    mem.remove("MapCurvatures")
+  else:
+    mem.put("MapCurvatures", json.dumps([{"latitude": la, "longitude": lo, "curvature": k} for la, lo, k in mapd_curvatures(road.nodes())]))
+  return mem
+
+
+def put_fix(sm, s: float, acc: float = 3., has_fix: bool = True, road: Road = MAP_ROAD):
+  x, y, bearing = road.at(s)
+  lat, lon = Road._latlon(x, y)
+  gps = sm.msgs['gpsLocationSP'].gpsLocationSP
+  gps.latitude, gps.longitude, gps.bearingDeg, gps.speed = lat, lon, bearing, 20.
+  gps.horizontalAccuracy, gps.bearingAccuracyDeg, gps.hasFix = acc, 5., has_fix
 
 
 def icbm_cp(op_long=False, pcm=True):
@@ -142,6 +170,15 @@ class TestSccLongWiring(OpenpilotTestCase):
     assert msg.smartCruiseControl.vision.state == VisionState.disabled
     assert long.profile == 1  # standard
 
+  def test_model_swaps_reach_scc_long(self):
+    from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.long_controller import inputs_from_sm
+    sm = SM()
+    sm.set(15., 0., lambda s: 0.)
+    sm.msgs['modelDataV2SP'].modelDataV2SP.modelSwaps = 2
+    assert inputs_from_sm(sm, True, False).model_swaps == 2
+    scc = SmartCruiseControl(camera_gate=True, long_available=True)
+    assert scc.camera(sm)[5] == 2
+
   def test_driving_personality_reaches_scc_long(self):
     from openpilot.cereal import log
     self.params.put_bool("SmartCruiseControlLong", True, block=True)
@@ -154,3 +191,75 @@ class TestSccLongWiring(OpenpilotTestCase):
       scc.update(sm, True, False, 15., 0., 20.)
       assert scc.long.profile_raw == raw and scc.long.profile.name == name
       assert int(log.LongitudinalPersonality.schema.enumerants[name]) == raw
+
+
+class TestMapBendsWiring(OpenpilotTestCase):
+  def setup_method(self):
+    self.params = Params()
+    self.params.put_bool("SmartCruiseControlLong", True, block=True)
+    self.params.put_bool("SmartCruiseControlMap", True, block=True)
+
+  def drive(self, scc, sm, frames=20, s=100.):
+    sm.set(20., s, lambda x: 0., vcruise_kph=100.)
+    put_fix(sm, s)
+    scc.update(sm, False, False, 20., 0., 100 / 3.6)  # the toggles are latched while disengaged
+    for _ in range(frames):
+      scc.update(sm, True, False, 20., 0., 100 / 3.6)
+
+  def test_map_bends_reach_scc_long(self):
+    scc = SmartCruiseControl(camera_gate=True, long_available=True)
+    scc.map.mem_params = mapd_params()
+    sm = SM()
+    self.drive(scc, sm)
+    assert scc.long_active_mode and scc.map.enabled
+    assert scc.map_bends.state == MapState.ok
+    best = min(d + margin for d, _, _, margin in scc.map_pts)
+    assert abs(best - 400.) <= 20., best
+    assert scc.long.map_used > 0
+    assert scc.map.output_v_target == V_CRUISE_UNSET  # SCC-Map's own target is not applied under SCC-L
+
+  def test_not_with_scc_map_off(self):
+    self.params.put_bool("SmartCruiseControlMap", False, block=True)
+    scc = SmartCruiseControl(camera_gate=True, long_available=True)
+    scc.map.mem_params = mapd_params()
+    sm = SM()
+    self.drive(scc, sm)
+    assert scc.long_active_mode and not scc.map.enabled
+    assert scc.map_pts == [] and scc.long.map_used == 0
+
+  def test_no_fix_or_no_mapd_path_is_no_map_bend(self):
+    for road, has_fix in ((MAP_ROAD, False), (None, True)):
+      with self.subTest(has_fix=has_fix):
+        scc = SmartCruiseControl(camera_gate=True, long_available=True)
+        scc.map.mem_params = mapd_params(road)
+        sm = SM()
+        sm.set(20., 100., lambda x: 0., vcruise_kph=100.)
+        put_fix(sm, 100., has_fix=has_fix)
+        scc.update(sm, False, False, 20., 0., 100 / 3.6)
+        for _ in range(20):
+          scc.update(sm, True, False, 20., 0., 100 / 3.6)
+        assert scc.map_pts == []
+        assert scc.map_bends.state in (MapState.no_fix, MapState.none)
+
+  def test_planner_publishes_the_map_bends(self):
+    from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
+    planner = LongitudinalPlannerSP(icbm_cp(), custom.CarParamsSP(pcmCruiseSpeed=False), None)
+    planner.scc.map.mem_params = mapd_params()
+    sm = SM()
+    self.drive(planner.scc, sm)
+    long = TestSccLongWiring.publish(self, planner, sm).smartCruiseControl.longControl
+    assert long.mapState == MapState.ok and long.mapBends == len(planner.scc.map_pts) > 0
+    assert len(long.mapBendDist) == len(long.mapBendCurv) == min(len(planner.scc.map_pts), 64)
+    assert abs(max(long.mapBendCurv) - 1 / 50.) < 0.002
+    assert long.mapBend == planner.scc.long.map_bend
+
+  def test_the_crest_toggle_reaches_scc_long_and_is_published(self):
+    from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
+    for on in (False, True):
+      self.params.put_bool("SccLongCrestBothMaps", on, block=True)
+      planner = LongitudinalPlannerSP(icbm_cp(), custom.CarParamsSP(pcmCruiseSpeed=False), None)
+      planner.scc.map.mem_params = mapd_params()
+      sm = SM()
+      self.drive(planner.scc, sm, frames=2)
+      assert planner.scc.long_crest == on
+      assert TestSccLongWiring.publish(self, planner, sm).smartCruiseControl.longControl.crestBothMaps == on

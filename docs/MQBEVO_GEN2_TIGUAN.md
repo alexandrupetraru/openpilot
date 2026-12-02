@@ -124,10 +124,10 @@ the camera's range.
 
 | Slows for | How | Guards against phantoms |
 |---|---|---|
-| Bends | the plan's curvature, at a lateral limit of about 2.4 m/s^2 at 40 km/h down to 1.8 at 130, over the whole plan | 0.3 s near / 0.5 s far persistence; the bend must stay where it is on the road as the car drives toward it |
-| Slowdowns the model plans (junctions, roundabouts, villages, ...) | the plan's own speed, the first 5 s (6 s on the big model) | a drop of 5 km/h at an average 0.5 m/s^2 or more, persisting 0.5 s and approaching (1 s if it starts now); not started in a lane change or overtake (blinker above 50 km/h, and 8 s after); at first only under 90 km/h and at most 15 km/h unless a bend or stop agrees; held at most 20 s |
-| Stops the model plans with no car within 40 m | under 70 km/h: down to 30 km/h and **"Stop Ahead / Brake to stop"**; over 70: the chime only | 1 s persistence; the car cannot stop by itself, you brake |
-| Behind a car (within 3.5 s) | never under its speed + 7 km/h: the radar follows it and you keep up with traffic | |
+| Bends | the plan's curvature, at a lateral limit of about 2.2 m/s^2 at 40 km/h down to 1.8 at 130 (Standard), over the whole plan | 0.3 s near / 0.5 s far persistence; the bend must stay where it is on the road as the car drives toward it |
+| Slowdowns the model plans (junctions, roundabouts, villages, ...) | the plan's own speed, the first 5 s (6 s on the big model) | a drop of 4.5 km/h (Standard) at an average 0.5 m/s^2 or more, persisting 0.5 s and approaching (1 s if it starts now); not started in a lane change or overtake (blinker above 50 km/h, and 8 s after); at first only under 90 km/h and at most 15 km/h unless a bend or stop agrees; held at most 20 s |
+| Stops the model plans with no car within 40 m | under 70 km/h: down to 25 km/h (Standard; Relaxed 20, Aggressive 30) and **"Stop Ahead / Brake to stop"**; over 70: the chime only | 1 s persistence; the car cannot stop by itself, you brake |
+| Behind a car (within 3.5 s) | never under its speed + 5 km/h (Standard; Relaxed 3, Aggressive 7): the radar follows it and you keep up with traffic | |
 
 * **When and how much.** The stock ACC brakes by how far its set speed is under the car's speed, so SCC-L does not drop
   the set speed at once: it lowers it as far under the car's speed as the braking the bend needs, starting when the bend
@@ -161,25 +161,40 @@ far SCC-L slows and how fast it picks up. It is applied after the model, so it a
 on Jetlink's big model. The guards against phantom slowdowns are the same in every profile. The following distance
 stays with the car's own distance button (it is not used to cycle the profile).
 
+Re-tuned 2026-12-02, at the owner's request: **Standard took the old Relaxed's values** (what the owner drove and
+liked), and Relaxed and Aggressive were searched again around it.
+
 | | Relaxed | Standard | Aggressive |
 |---|---|---|---|
-| Bend lateral limit, 40 -> 130 km/h | 2.2 -> 1.8 m/s^2 | 2.4 -> 1.8 | 3.0 -> 2.0 |
-| Starts slowing once a point needs | 0.23 m/s^2 | 0.3 | 0.42 |
-| Smallest planned drop acted on | 4.5 km/h | 5 | 5 |
-| Lets a slowdown go after | 0.9 s | 0.5 | 0.12 |
-| Back up after a slowdown: wait | 1.6 s | 1.5 | 1.4 |
-| Behind a car, set speed kept over it by | 5 km/h | 7 | 10 |
-| A planned stop (under 70 km/h) lowers to | 25 km/h | 30 | 35 |
-| Reaches a bend's speed before it by (2026-12-01) | 1.5 s | 1.0 | 0.5 |
+| Bend lateral limit, 40 -> 130 km/h (every plan held to 2.2) | 2.1 -> 1.65 m/s^2 | 2.2 -> 1.8 | 2.9 -> 2.1 (2.2 up to ~120 km/h) |
+| Starts slowing once a point needs | 0.12 m/s^2 | 0.23 | 0.3 |
+| Smallest planned drop acted on | 4.2 km/h | 4.5 | 5 |
+| Lets a slowdown go after | 1.0 s | 0.9 | 0.2 |
+| Back up after a slowdown: wait | 2.4 s | 1.5 | 0.8 |
+| Behind a car, set speed kept over it by | 3 km/h | 5 | 7 |
+| A planned stop (under 70 km/h) lowers to | 20 km/h | 25 | 30 |
+| Reaches a bend's speed before it by | 2.0 s | 1.5 | 0.75 |
+| Held-out roads: pace / back to the set speed after a bend | 0.876 min/km / 7.4 s | 0.86 / 6.8 s | 0.837 / 5.7 s |
+| Bends over 2.55 m/s^2 without 2.5 s of warning (closed loop, Fast Steps) | 27 | 27 | 28 (the extra one: a 90 km/h R 250 -> R 90 bend, "Slow Down" 6.8 s before the tight part, in the R 250) |
+| Owner's drives (1.55 h, Fast Steps): "Slow Down" / slowdowns / set speed changes | 12 / 57 / 335 | 12 / 49 / 331 | 13 / 47 / 353 |
 
-**Standard is SCC-L with no profile chosen** (the same frame for frame, tested) and is never tuned. Relaxed and
-Aggressive were searched in closed loop (`tools/scc_long/tune_profiles.py`, 451 candidates each, SCC-L + ICBM + the
-ACC model): each kept on its own side of Standard, scored on reaching its target lateral acceleration in bends (calm
-2.0 -> 1.4 m/s^2 from 40 to 130 km/h, brisk 3.0 -> 2.0) with hard rules (no press on noisy or phantom-laden roads,
-never over the set speed or under 20 km/h, no over-target bend without a "Slow Down" first, stop line under 40 km/h).
-My first guess for Aggressive (2.8 -> 2.1) broke a hard rule (an R 52 m bend taken too fast unwarned); the tuned one
-passes on training, held-out, mountain and motorway roads, on both models. The stop target and the margin over a car
-ahead are preferences, not tuned. `test_scc_long_profiles_tuned.py` keeps every profile to the hard rules.
+**Standard is SCC-L with no profile chosen** (the same frame for frame, tested) and is never searched (its ICBM wait
+stays 1.5 s, ICBM's own; the old Relaxed had 1.6). Relaxed and Aggressive were searched in closed loop
+(`tools/scc_long/tune_profiles.py`, 401 candidates each, SCC-L + ICBM + the fitted ACC model), each kept on its own side
+of Standard, scored on reaching its target lateral acceleration in bends (calm 1.7 -> 1.2 m/s^2 from 40 to 130 km/h,
+Standard 2.0 -> 1.4, brisk 2.3 -> 1.7) with hard rules: no press on noisy or phantom-laden roads, never over the set
+speed or under 20 km/h, no over-target bend and no bend over the steering's tested 2.5 m/s^2 without a "Slow Down"
+first, stop line under 40 km/h. With every plan held to 2.2 m/s^2 for the steering, the profiles differ less in how
+hard they corner than in when they act: Relaxed starts earlier, has the bend's speed 2 s before it, takes fast bends
+gentler and waits longer to pick up; Aggressive starts later, enters closer and picks up at once. Behind a car all
+three keep up alike: the car's radar ACC follows it. Relaxed's extra slowdowns on the owner's drives were bends of
+1.5-2.0 m/s^2 slowed for earlier, a planned stop taken to 20 (the give-way T-junction of 2026-11-30, where the owner
+wanted 20), a 1 s, 6 km/h dip at 125 km/h on a near-straight and one model slowdown on a straight in town. The stop
+target, the margin over a car ahead and the entry time are preferences, not searched. `test_scc_long_profiles_tuned.py`
+keeps every profile to the hard rules on held-out roads.
+
+The older history below is of the profiles before 2026-12-02 (then: Relaxed 2.2 -> 1.8, Standard 2.4 -> 1.8,
+Aggressive 3.0 -> 2.0).
 
 Re-searched on the fitted ACC (2026-11-28, below): the search's best was no better on held-out roads (Relaxed 9.67
 against 9.69, by taking bends faster than its calm target; Aggressive 10.68 against 10.63), so the profiles are
@@ -338,10 +353,290 @@ Note: the car's map has a 60 zone on the A3 near 44.779, 26.246 where OSM says 1
 * **LKAS Fault: Restart the Car** is the EPS reporting DISABLED or FAULT. On this Tiguan both are now a temporary fault:
   "Steering Temporarily Unavailable", and openpilot engages again as soon as the rack reports ready, no restart. (The
   minute it took after the restart that night was the comma rebooting: restarting the engine dropped its power.)
-* **Red alerts are kept now.** The night's two were gone by morning: the comma deletes old drives when /data is near
-  its 5 GB floor. Any take-over alert while engaged, or a fault that blocks engaging (Controls Mismatch, LKAS Fault,
-  relay, CAN), marks the segment preserved (the deleter keeps it and the two before) and writes
-  `selfdrived.fault_report` to the text log (events, panda state, steering state). Send the drive after the next one.
+* **Red alerts and rack faults are kept now.** The night's two were gone by morning: the comma deletes old drives when
+  /data is near its 5 GB floor. Any take-over alert while engaged, a fault that blocks engaging (Controls Mismatch, LKAS
+  Fault, relay, CAN), or the steering rack refusing openpilot (carState's steering fault while openpilot steers or
+  within 5 s after, whatever alert shows: with hands on the wheel there is a quiet one or none) marks the segment
+  preserved (the deleter keeps it and the two before) and writes `selfdrived.fault_report` to the text log (events,
+  panda state, steering state). A steering fault is kept once, where it starts, not again while it lasts, and at most 3
+  segments a boot are kept (every report is still logged): the deleter protects only its 5 newest kept segments.
+  Reviewed 2026-12-02 and fixed: the segment kept was the one before the fault's (loggerd touches the old segment last
+  when it rotates; now the newest route's highest segment); the deleter cached "not kept" and never saw a flag set
+  later by another process (now read fresh); and a fault that disengages at once (cruise fault, CAN missing) was never
+  reported (judged engaged before the state machine acts on it). Send the drive after the next one.
+
+## Ports from other forks (2026-12-02)
+
+From a survey of other forks (sunnypilot, zoompilot, FrogPilot / StarPilot, carrotpilot / kisapilot, another 2025-26
+Tiguan Mk3 port, a Skoda Superb Mk4 port), each checked against the owner's own drives (routes 94-97, a8, a9: 3 h, 1.55 h
+engaged) before it went in.
+
+**Steering**
+* **No cap on the rack.** Ported first as a 2.4 m/s^2 lateral acceleration cap from another Tiguan Mk3 port, whose rack
+  latched a fault (until the ignition was cycled) at 2.6 on a ramp; removed the same day after the owner's own logs
+  were checked (routes 94-97, 9a, a8, a9, aa: 4.2 h of driving, 1.46 h of openpilot steering):
+  * the rack reported only ACTIVE or READY, never FAULT, DISABLED, REJECTED or PREEMPTED;
+  * it followed every request, up to 2.47 m/s^2 at 52-57 km/h, at 93-99 %;
+  * it drops openpilot's request to READY for 10-40 ms once a second (Travel Assist off), as the other Tiguan and the
+    Superb Mk4 do: 4,202 times, 92 % exactly 1.00 s apart, and it took the request back every time, 99 of them at
+    1.25 m/s^2 or more (5 at 2.0+, up to 2.35) and 29 at 90-165 deg of wheel. On the Superb 6 of 161 such loaded
+    releases latched a fault;
+  * no stall (the command rising while the measured curvature stays flat) in any drive.
+  Nothing above 2.47 has been seen on this car, so the rack gets openpilot's standard limits (3.6 m/s^2, the panda's)
+  and openpilot warns from **2.5** (`values.RACK_TESTED_LATERAL_ACCEL`) instead of limiting.
+* **"Prepare to Take Over If Needed / Sharp bend: steering at its tested limit"** (`steer_limit_warning.py`, Gen 2 only):
+  openpilot asks the steering for 2.5 m/s^2 or more, or the model's path needs it within the next 2 s at the speed the
+  car is heading for (braking as it is, speeding up only a little and never past the model's own speed there), for
+  0.3 s (a count that frames under it slow rather than reset). Orange, one short chime, held 2 s after the need ends
+  (one chime per bend); in every mode where openpilot steers (engaged, MADS lateral only, with or without SCC-L). It
+  never limits the steering, and never shows over a take-over alert: low priority, and left out while openpilot already
+  asks to take over (the saturation alert, a soft or immediate disable). Replayed
+  on the owner's drives: once in 1.56 h, 0.4 s before the hardest bend (58 km/h, 2.47 asked a moment later); shorter
+  peaks up to 2.9 stayed silent.
+* **Known limit, kept: HCA start while the wheel turns fast.** Engaging (MADS resuming) while the driver turns the wheel
+  faster than ~4-5 m/s^3, with openpilot's reading of it 20-40 ms old, the ramp can start from a frame the panda
+  refused and stay refused until the target meets the wheel (a review sweep). The rack then simply stays READY under the
+  driver's hands: on the owner's car the rack moved that fast 0.00-0.15 % of the time, 55 engagements on the installed
+  build had at most one refused frame, and an older build's 148 refused frames in one engagement never faulted it. A
+  fix that held the measured curvature while the wheel moved was refused frame after frame (14 of 108 cases, against 0)
+  and was not kept.
+* **Not ported: that port's hard stop at 85 deg of wheel.** On the owner's car openpilot steered roundabouts at 18-22 km/h
+  up to 166 deg (with the driver's hands on the wheel for much of it) and the rack never faulted (route 94). The stop
+  would have frozen the wheel there. The roundabout LKAS fault of 2026-11-30 is still unexplained (its drive was
+  deleted); the likeliest cause is a once-a-second release that did not come back. The next one is kept by the fault
+  report.
+* **Travel Assist:** turning it on stops the once-a-second release, but on the Superb the rack then carried out only 3-7 %
+  of openpilot's corrections (the car's own system steers), and it is the same conflict as the car's Lane Assist below.
+  Keep it off.
+
+**SCC-L and the steering's limit**
+* No profile plans a bend over **2.2 m/s^2** (`A_LAT_PLAN_MAX`): the rack's tested 2.5 minus a margin. Relaxed is unchanged; Standard
+  and Aggressive take town bends a little slower (all three alike there).
+* A bend the car would take over 2.4 m/s^2 is slowed for however small the drop (a 5 km/h drop at 70 km/h was let go
+  and taken at 2.55).
+* A bend is now slowed for under 20 km/h too, when the car is speeding up with nothing close ahead: pulling away from a
+  give-way line into a roundabout, or a slow car ahead turning off before a turn. The set speed comes down to the bend's
+  (20 km/h at least) instead of the ACC heading for 50 or 70 in it. With Fast Steps such a roundabout is entered at
+  20-22 km/h.
+* **"Slow Down / Too sharp for cruise" also past the steering's tested range**: a bend within 6 s of plan the car would
+  reach over 2.5 m/s^2 even with the ACC braking its hardest (after its lag), or at the lowest speed it can have there
+  (20 km/h; or, while it is speeding up toward its set speed, as far as it gets before the presses bring that down). An
+  ACC seen braking weaker than fitted (another drive mode) counts; a car ahead's braking never does, and a slow car ahead
+  never silences it (it may take the first exit). The alert stays 2 s after it clears: one chime a bend.
+* Closed loop (SCC-L + ICBM + the fitted ACC, plans read as the model reads them), every profile, 50-90 km/h, R 10-250 m,
+  roundabouts, a hairpin, S-bends, an ACC braking a third as hard, a slow or braking car ahead turning off before a turn
+  (144 cases), pulling away into a roundabout: every bend is taken under 2.5 m/s^2 or announced at least 2.5 s before
+  (3.8 s at least when a car ahead turned off). Relaxed reaches each bend's speed 1-2 km/h under what it needs (no
+  over-slowing); between bends 40-150 m apart it does not speed up for nothing.
+* **Roundabouts from 50 km/h:** R 15-30 m are driven at 20-25 km/h under 2.2 m/s^2 without a word; R 10-12 m (2.7-3.3
+  m/s^2 even at 20 km/h) are announced 7-14 s before. Brake for those.
+* **After an independent review (2026-12-02):** "Slow Down" is judged on what the ACC is asked to brake and gives for
+  it (its set speed's gap under the car's speed), not on the car's acceleration while the presses still bring a high
+  set speed down; while SCC-L lowers a set speed the car is still speeding up toward, the car peaks and then the ACC
+  brakes from there (the peak is no floor for the whole road ahead); 10 km/h steps are counted only from 1 s into a
+  slowdown, as they are pressed; a bend is slowed for on the steering alone only within 4 s of plan (further out the
+  curvature gain made bends read right look tighter: short phantom slowdowns); and the curvature of a plan that
+  crawls (a roundabout planned at 12 km/h) is read in full (V_KAPPA_MIN 3 m/s, was 5), so a tight one is announced.
+  Not taken: counting the ACC's acceleration toward a set speed over the car's into the slowdown's start (+16 events
+  and +126 set speed changes on the owner's drives for one closed-loop pull-away alert spared).
+* Closed loop, Relaxed, every road above (1.55x the cases of the first matrix): bends taken over 2.55 m/s^2 without
+  2.5 s of warning 27 with Fast Steps (42 on the build before these changes), 29 without (51), 30 with a slower ACC
+  (37), 50 with a weak one (62), the same as before the review; alerts on roads taken under it 18, 25, 20, 19, none
+  more than before the review in any suite (speeding up toward a bend: 3, was 8).
+* Replayed on the owner's drives (Relaxed, 1.55 h engaged, Fast Steps on / off): 12 / 18 "Slow Down" episodes (8 / 11 on
+  the build before), 49 / 49 slowdowns (48 / 48), 331 / 324 set speed changes (325 / 318). Open loop: the logged speeds
+  were not SCC-L's, so this counts alerts generously.
+* Not changed: how soon the set speed goes back up after a bend (SCC-L's release, then ICBM's 1.5 s wait, tuned on the
+  owner's drives), and only as far as the next bend in view allows.
+
+**Start-up and faults**
+* **pandad** no longer aborts when CarParams reads back empty (sunnypilot #2126): a candidate for the Controls Mismatch at
+  the start of the 2026-11-30 drive.
+* **"Driving Model Loading"** (no-entry) instead of a "Communication Issue" while modeld loads at boot (zoompilot): the
+  merge build began drives with a 1-2 s commIssue burst. Bounded: 5 s after the first model frame, 30 s from start, once
+  a boot; MADS is refused through it as it was through the commIssue.
+* **micd / soundd** start once the sound card exists and start again if they die (zoompilot): a slow boot no longer
+  leaves openpilot unable to engage for the drive. One that dies within 45 s of starting (soundd gives up its stream
+  after ~30 s) backs off and reports down, so engaging is refused rather than allowed with no sound.
+* **Gear at boot:** before the gear message's first frame the CAN parser's default (no gear) reads as park, not unknown;
+  from its first frame on the car's value is reported as it is. On the owner's car the unknown gear was only ever that
+  default, card's first 1-5 frames at each start (5 starts, 180 segments).
+* **Not ported: locationd riding out a dropped camera frame** (zoompilot). Its budget turned two dropped frames within
+  ~15 s into a 3-10 s "locationd Temporary Error", which disengages; as it is, each one is a 50 ms blip. None mid-drive in
+  the owner's logs.
+* **Not needed here: Front Assist's AWV_Unavailable debounce** (Superb Mk4 port). This car's camera harness sets
+  DISABLE_RADAR, so AWV_03 is never read: its flicker (0.04-0.34 s on the owner's car) cannot fault the cruise.
+* **Predictive curve speeds** (the car's map, "VW: Predicative - Reaction to Curves", off on the owner's car) are planned at
+  2.2 m/s^2, not 2.8, under the steering's tested 2.5.
+
+## SCC-L slows for the map's bends (2026-12-02)
+
+**Why.** The camera reads a bend well only 3-4 s ahead, and gentler further out. The stock ACC brakes at 0.8 m/s^2 after
+a second, so from 90-130 km/h it needs 300-550 m to come down for a sharp bend. With the camera alone the car reaches
+those bends far too fast (closed loop, Standard):
+* 100 km/h into a motorway exit (R 60 m): 7.1 m/s^2;
+* 90 km/h into a hairpin (R 25 m): 12.6 m/s^2;
+* 130 km/h into a motorway bend (R 250 m): 3.4 m/s^2.
+
+Each came with "Slow Down".
+
+**What.** With SCC-L and SCC-Map both on, SCC-L reads the map's bends and times them on the ACC exactly as the camera's:
+* **Source:** mapd's `MapCurvatures` (a curvature per OSM node of its path ahead), placed on the road from the car's fused
+  GPS fix (`smart_cruise_control/map_bends.py`).
+* **SCC-Map's own target no longer sets the speed under SCC-L.** It was planned for 1.2 m/s^2 with no lag, then dropped
+  straight to the bend's speed.
+* **Display:** SCC-Map's HUD state shows when SCC-L is slowing for a map bend, and the info line reads "Curve (map):
+  slowing to X km/h".
+* **Logs:** `longControl.mapBend`, `mapBends`, `mapState`, `mapPhantoms`, `mapBendDist` and `mapBendCurv`.
+
+**Timing.**
+* **Start:** a map bend starts a slowdown once reaching its speed needs the profile's start braking + 0.3 m/s^2. That is
+  1.3-1.6 x the distance the ACC needs (median: Aggressive 1.34, Standard 1.43, Relaxed 1.62), a long gentle slowdown
+  rather than a late one at the ACC's limit.
+* **At the bend:** the car reaches the bend's speed no more than ~8 s (~50 m on a slow bend) before it.
+* **Before the camera confirms the bend:** the map only brings the car down to the speed from which the ACC can finish
+  at 0.55 m/s^2 after confirmation. The camera confirms when, within 8 s of the bend, it reads at least 40 % of the map's
+  curvature there.
+* **Alerts:** only confirmed map bends can raise one.
+
+**GPS.**
+* **Fix quality:** a fix worse than 25 m is not used: the camera alone, as before.
+* **Placement margin:** bends are placed 5 m + 1.5 x the reported accuracy nearer than the fix says, so a weaker fix
+  starts earlier, never later.
+* **Smoothing:** distances are smoothed against GPS jitter.
+* **Off the path:** if the car is off mapd's path (more than max(12 m, 2 x accuracy)) or heading over 40 deg against it,
+  the map is not used. A parallel road, the other carriageway and a wrong junction match are refused this way. A fix that
+  strays for under 2 s is ridden out.
+* **Lost fix:** through a tunnel, or while mapd has cleared its path, the bends already placed are dead-reckoned on the
+  car's speed for up to 1 km / 60 s, their margin growing by 5 % of the distance driven.
+
+**A map bend that is not there** (mapd matched the wrong way): the camera sees straight road within 8 s of it, so the
+bend is dropped for the rest of the drive. The cost is one slowdown with no alert, picked up again within 18 s:
+| Start | Phantom bend | Lowest speed |
+|---|---|---|
+| 100 km/h | R 50 m | 67 km/h |
+| 70 km/h | R 20 m | 46 km/h |
+| 130 km/h | R 250 m | 99 km/h |
+| 50 km/h | R 15 m | 40 km/h |
+
+**Closed loop** (`car/tests/test_scc_long_map.py`). 8 bends from 50 to 130 km/h, with GPS fixes of:
+* 3 m, 10 m and 25 m;
+* 15 m behind or ahead while saying 5 m;
+* 25 m behind while saying 25 m;
+* 10 m to the side;
+* a 300 m tunnel ending 100 m before the bend;
+* lost 250 m before the bend.
+
+Standard with every fix, Relaxed and Aggressive with the 3 m and 25 m fixes, and Standard also with 1 km/h steps (Fast
+Steps off): 112 drives. Each bend is taken:
+* at 1.86-2.18 m/s^2;
+* never over its speed;
+* with no alert;
+* with the set speed never going back up on the way.
+
+**What it cannot fix** (pinned in the tests so it cannot get worse):
+* **Over a crest** (the camera sees 80 m), the camera calls the bend a phantom and confirms it only once over the crest:
+
+  | Bend | Peak with the map | "Slow Down" | Camera alone |
+  |---|---|---|---|
+  | 100 km/h into R 60 m | 2.7 m/s^2 | 4.9 s before | 12.2 m/s^2 |
+  | 90 km/h into R 25 m | 3.5 m/s^2 | 5.8 s before | 23.1 m/s^2 |
+  | 130 km/h into R 250 m | 2.5 m/s^2 | 2.5 s before | 5.2 m/s^2 |
+* **A map gentler than the road** (OSM's R 120 m for a real R 60 m): 3.0 m/s^2 with "Slow Down" 8 s before (7.1
+  camera alone).
+* **OSM nodes 60 m beyond the real bend:** 2.2 m/s^2.
+
+**Unchanged without map data:** the owner's 6 drives replayed identically in every profile.
+
+**Fixed on the way.** mapd's `MapCurvatures` was not a registered param, and the installed build raises
+`UnknownKeyName` reading it: plannerd would have crashed with SCC-L and SCC-Map both on. It is in `params_keys.h` now
+(the build on install compiles it).
+
+**Needs:** SCC-Map on and the OSM data downloaded (Romania, 448 MB, already on the comma). The car's own map (next
+section) needs only SCC-Map on.
+
+## The car's own map, town stops and model switches (2026-12-02)
+
+**What the car's own map is worth.** VW's navigation map sends the car its most likely route on CAN (PSD). It was
+replayed on the owner's 6 drives (2.2 h moving) through opendbc's `SpeedLimitManager`.
+- **Bends:** it showed 196 of 202 real bends (R ≤ 250 m) 150-400 m before them.
+- **Placement:** within −22..+23 m of where they began (p10..p90).
+- **False bends:** 10 of the 575 bends it showed were driven straight (2 %).
+- **Range:** its route reached 808 m ahead (median), and under 500 m only 12 % of the time.
+- **Sharpness is coarse:** VW's 8-bit code saturates near R 66 m and read 0.60-1.16 of the measured curvature. Turns at
+  junctions are branch angles, not curvature, so it shows town corners far too gently.
+- **Town boundary:** its flag for each road (inside a built-up area: the legal town boundary) matched the car's own
+  limits:
+  - 50 km/h 90 % of the time inside, 90 km/h 78 % of the time outside;
+  - 25 changes, none flipping back within 15 s.
+
+`SpeedLimitManager.get_route_ahead()` hands the bend segments ahead (to 1 km) and the street type on, independent of
+the car's own predictive settings. They are logged in `carStateSP.routeAheadValid`, `routeCurvatureDist`,
+`routeCurvature` and `streetType`.
+
+**Town stops** (owner's choice):
+- **In town** (the car's map says built-up area), a stop ahead lowers the set speed to 20 km/h at any speed, with the
+  chime. That includes a 70 km/h boulevard; the ACC's 0.8 m/s² cannot stop from there, so you brake.
+- **Out of town**, as before: the profile's 20 / 25 / 30 km/h under 70 km/h, a chime only above.
+- **When the car's map does not know** (the first minutes of some drives): the last known state for 2 km, else a car
+  limit of 50 km/h or less counts as town.
+- **Changes** are taken after they hold 3 s.
+- **Logged:** `longControl.inTown`.
+
+**Fixed:** "Stop ahead" when pulling away from a crawl (route 97, 13 km/h). A stop now has to be one the plan slows to
+from 23 km/h or more. On route 97 the false chime is gone, and the give-way stop chimes as before and now lowers
+30 → 20.
+
+**The car's map as a second source of bends for SCC-L** (with SCC-Map on, `car_map_bends.py`):
+- **Same rules as mapd's:** a gentle start; only a partial slowdown until the camera confirms the bend; dropped for the
+  drive when the camera sees straight there; alerts only once confirmed.
+- **Taken sharper until confirmed:** as up to 1/0.75 sharper than it reads, and a read at VW's limit as at least
+  R 40 m. This only deepens the first partial slowdown, never under the bend's own speed.
+- **Once confirmed:** the camera's read sets the speed.
+
+Closed loop (`test_scc_long_map.py`), the car's map alone, Standard, 8 bends from 50 to 130 km/h, read at its median,
+40 % gentle, 16 % sharp, or 23 m either way:
+- **Every bend taken under 2.3 m/s²** with no alert, the 90 → R 25 m hairpin included (2.6 m/s² before the
+  "sharper until confirmed" rule).
+- **A 16 %-sharp reading** costs one set-speed bounce and an entry 2-4 km/h under the bend's speed.
+- **With mapd too, nothing changes.**
+- **A bend only the car's map shows** costs 100 → 64 km/h once, with no alert.
+- **Not fixed:** a route reaching only 500 m at 120-130 km/h is late (2.4-2.6 m/s², "Slow Down" 7-10 s ahead).
+
+On the owner's drives (open-loop replay, 1.55 h engaged):
+
+| | Without the car's map | With it |
+|---|---|---|
+| Slowdowns | 49 | 53 |
+| Phantoms | 2 | 2 |
+| Misses | 0 | 0 |
+| "Slow Down" | 12 | 12 |
+
+The 12 "Slow Down" alerts were all town corners and junction turns at 23-58 km/h, where the car's map has no curvature
+to give: it neither helped nor hurt on those drives. Its gain is on fast rural bends, which those drives had few of.
+Logged: `longControl.carMapState`.
+
+**Crests: the owner's toggle, off by default** ("SCC-L: Keep Map Bends Over Crests", `SccLongCrestBothMaps`, VW with
+SCC-L on, changed offroad only). With it on a bend both maps show is not ruled out by a camera that cannot see past a
+crest. Logged: `longControl.crestBothMaps`. Closed loop, the camera seeing 80 m:
+
+| | Off | On |
+|---|---|---|
+| Hairpin from 90 | 3.52 m/s², "Slow Down" | 2.26 m/s² |
+| R 40 m from 70 | 3.29 m/s², 2 set-speed bounces | 2.22 m/s² |
+| Other bends | — | unchanged |
+| Price: a bend both maps show that is not there, from 100 | lowest 52 km/h | lowest 45 km/h |
+
+**Model switches (Jetlink).** modeld counts every change of the driving model, published as
+`modelDataV2SP.modelSwaps`:
+- a Jetlink swap or hand-back;
+- a fallback to the small model;
+- a swap that falls back within its own frame, which leaves `modelV2.big` as it was.
+
+SCC-L and the SCC-Map camera gate distrust the model for 5 s after any of them; before, they watched `big` alone.
+
+**Unchanged:** the owner's 6 drives replay identically in every profile, with 10 km/h steps on and off. The only
+difference is the removed false chime.
 
 ## The car's own Lane Assist overrides openpilot (2026-11-23)
 

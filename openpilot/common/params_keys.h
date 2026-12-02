@@ -321,8 +321,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"SpeedLimitValueOffset", {PERSISTENT | BACKUP, INT, "0"}},
 
     // Smart Cruise Control
+    {"MapCurvatures", {CLEAR_ON_ONROAD_TRANSITION, STRING}},  // mapd: curvature per node of its path ahead (SCC-L's map bends)
     {"MapTargetVelocities", {CLEAR_ON_ONROAD_TRANSITION, STRING}},
     {"SccLongCoarseSteps", {PERSISTENT, BOOL, "0"}},
+    {"SccLongCrestBothMaps", {PERSISTENT, BOOL, "0"}},
     {"SmartCruiseControlLong", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"SmartCruiseControlMap", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"SmartCruiseControlVision", {PERSISTENT | BACKUP, BOOL, "0"}},

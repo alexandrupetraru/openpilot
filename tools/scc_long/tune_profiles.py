@@ -44,8 +44,11 @@ P = log.LongitudinalPersonality
 NAMES = {P.relaxed: "relaxed", P.standard: "standard", P.aggressive: "aggressive"}
 KPH = 1 / 3.6
 
-# the lateral acceleration a profile should reach in a bend, at 40 and 130 km/h entry speed (interpolated)
-TARGETS = {P.relaxed: (2.0, 1.4), P.standard: (2.5, 1.7), P.aggressive: (3.0, 2.0)}
+# the lateral acceleration a profile should reach in a bend, at 40 and 130 km/h entry speed (interpolated). 2026-12-02:
+# Standard took the old Relaxed's values and target (the owner: "the values of relaxed should be for standard"); Relaxed
+# is calmer, Aggressive brisker but under the steering's tested 2.5 m/s^2 (long_controller.STEER_A_LAT), where the
+# plans stop anyway (A_LAT_PLAN_MAX 2.2)
+TARGETS = {P.relaxed: (1.7, 1.2), P.standard: (2.0, 1.4), P.aggressive: (2.3, 1.7)}
 # weights, the same for every profile: bends over target, under target, per alert, time, presses per km
 W_OVER, W_UNDER, W_ALERT, W_TIME, W_PRESS = 8., 4., 0.15, 1., 0.02
 OVER_UNWARNED = 0.8   # m/s^2 over the target with no alert: rejected
@@ -107,6 +110,8 @@ def bend_case(p, v0, radius, length, big=False, start=450.):
   tgt = target_lat(p, peak_v)
   if peak > tgt + OVER_UNWARNED and not alerted:
     raise Reject(f"bend R{radius} from {v0}: {peak:.2f} m/s^2 unwarned")
+  if peak > lc.STEER_A_LAT + 0.05 and not alerted:
+    raise Reject(f"bend R{radius} from {v0}: {peak:.2f} m/s^2, past the steering's tested range, unwarned")
   return {"peak": peak, "target": tgt, "back_s": (loop.frame - t0) * 0.01, "presses": loop.car.presses, "alerted": alerted}
 
 
@@ -125,7 +130,7 @@ def road_case(p, seed, big=False):
         return 1. / radius
     return 0.
   loop = Loop(ceiling, ceiling, road, personality=p, big=big)
-  over, alerts = [], []
+  over, alerts, lat_abs = [], [], []
   while loop.car.s < 3000. and loop.frame < 40000:
     loop.step()
     if loop.scc.slow_down:
@@ -134,6 +139,7 @@ def road_case(p, seed, big=False):
     if k:
       lat = loop.car.v ** 2 * k
       over.append((loop.car.s, lat - target_lat(p, loop.car.v)))
+      lat_abs.append((loop.car.s, lat))
   sets = [st for _, _, st in loop.trace]
   if max(sets) > ceiling or min(sets) < 20:
     raise Reject(f"road {seed}: set speed {min(sets)}-{max(sets)}")
@@ -141,6 +147,9 @@ def road_case(p, seed, big=False):
     worst = max((e for x, e in over if a <= x <= a + length), default=-9.)
     if worst > OVER_UNWARNED and not any(a - 250. <= al <= a + 10. for al in alerts):
       raise Reject(f"road {seed}: bend R{radius:.0f} {worst:+.2f} over target unwarned")
+    worst_abs = max((lat for x, lat in lat_abs if a <= x <= a + length), default=0.)
+    if worst_abs > lc.STEER_A_LAT + 0.05 and not any(a - 250. <= al <= a + 10. for al in alerts):
+      raise Reject(f"road {seed}: bend R{radius:.0f} at {worst_abs:.2f} m/s^2, past the steering's tested range, unwarned")
   peaks = []  # per bend: (peak - target, alerted before it)
   for a, length, _radius in bends:
     errs = [e for x, e in over if a <= x <= a + length]

@@ -254,6 +254,7 @@ class UIStateSP:
     if not self.has_icbm:
       self.params.remove("SmartCruiseControlLong")
       self.params.remove("SccLongCoarseSteps")
+      self.params.remove("SccLongCrestBothMaps")
 
     # Jetlink: AGNOS's ADB gadget holds the USB controller the link presents its own gadget on, and jetlink refuses to
     # take it, so ADB stays off while the link is on (a sunnylink or backup change included)

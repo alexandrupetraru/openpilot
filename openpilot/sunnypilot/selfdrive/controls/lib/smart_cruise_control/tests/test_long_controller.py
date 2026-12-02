@@ -206,6 +206,22 @@ class TestSccLong(OpenpilotTestCase):
     d.run(frames(15.), curvature=bend(150., 80., 44.))
     assert d.lowest_kph is not None
 
+  def test_a_model_swap_that_leaves_big_as_it_was_freezes_it_too(self):
+    # a Jetlink swap whose first frame fails and falls back within that frame: modelV2.big unchanged, the small model's
+    # history reset. modeld counts it (modelDataV2SP.modelSwaps); the model is distrusted as after any other switch
+    v = 60 * KPH
+    d = Drive(60)
+    for _ in range(frames(1.)):
+      d.run(1, v_at=slowing(v, max(0., 1. - d.s / v), 40 * KPH, 1.2))
+    frozen = d.c.output_v_target
+    assert d.c.active and d.c.trusted
+    d.run(1, v_at=lambda t: v + 5., model_swaps=1)
+    assert not d.c.trusted
+    d.run(TRUST_FRAMES - 2, v_at=lambda t: v + 5., model_swaps=1)
+    assert d.c.active and d.c.output_v_target == frozen and not d.c.trusted
+    d.run(2, v_at=lambda t: v + 5., model_swaps=1)
+    assert d.c.trusted  # the same model since: trusted again after TRUST_FRAMES
+
   def test_accelerator_never_switches_the_bend_safety_net_off(self):
     # review finding: a touch of the accelerator dropped a bend's slowdown until its point had passed (an R 60 m bend
     # then entered at 80 km/h). Nothing is pressed while on the pedal; the bend is looked at afresh once it is let go
@@ -361,11 +377,20 @@ class TestSccLongProfiles(OpenpilotTestCase):
             start = d.s
         lows.append(d.lowest_kph)
         starts.append(start)
-      assert lows[0] < lows[1] < lows[2], (big, lows)
+      # a town bend: every profile is held to the steering's limit (A_LAT_PLAN_MAX), so they take it alike; they still
+      # differ in how early they start
+      assert lows[0] <= lows[1] <= lows[2], (big, lows)
       assert starts[0] <= starts[1] <= starts[2], (big, starts)
       for low, p in zip(lows, PERSONALITIES, strict=True):
         v = math.sqrt(lc.a_lat_limit(10., lc.profile_for(p)) * 44.)
         assert abs(low - math.floor(v / KPH - lc.ACC_GAP_BASE_KPH)) <= 1, (big, p, low)
+      # an open bend at speed, where each profile's own limit is under the steering's: Relaxed lowest, Aggressive least
+      lows = []
+      for p in PERSONALITIES:
+        d = Drive(100, big=big, personality=p)
+        d.run(frames(25.), curvature=bend(400., 150., 250.))
+        lows.append(d.lowest_kph)
+      assert lows[0] < lows[1] < lows[2], (big, lows)
 
   def test_phantom_guards_in_every_profile_and_model(self):
     v = 60 * KPH
@@ -410,13 +435,22 @@ class TestSccLongProfiles(OpenpilotTestCase):
   def test_stop_target_per_profile(self):
     v = 50 * KPH
     for big in MODELS:
+      lowest = {}
       for p in PERSONALITIES:
         d = Drive(50, big=big, personality=p)
         for _ in range(frames(5.)):  # at a held speed: the set speed follows the car's own braking down in the car
           d.run(1, v_at=slowing(v, max(0., 4. - d.s / v), 0., 2.))
         assert d.c.stop_ahead
         expected = max(20., lc.profile_for(p).stop_target_kph - lc.ACC_GAP_BASE_KPH)  # held faster than the target
-        assert abs(d.lowest_kph - expected) <= 1, (big, p, d.lowest_kph)
+        if expected <= 20.:
+          # a target at the ACC's own floor (Relaxed's 20): with the car's speed held at 50 in this drive, the set speed
+          # stays where the braking it asks for still comes from (22); on the road the car slows and it follows to 20
+          assert 20. <= d.lowest_kph <= 23., (big, p, d.lowest_kph)
+        else:
+          assert abs(d.lowest_kph - expected) <= 1, (big, p, d.lowest_kph)
+        lowest[p] = d.lowest_kph
+      rel, std, agg = (lowest[p] for p in PERSONALITIES)
+      assert rel < std < agg, lowest
 
   def test_a_stop_at_speed_never_lowers_in_any_profile_or_model(self):
     # owner choice: over 70 km/h a planned stop only chimes; the model term must not lower for it either
@@ -479,3 +513,71 @@ class TestSccLongLandingAndProjection(OpenpilotTestCase):
       alerted |= d.c.slow_down
     assert alerted
 
+
+
+class TestTownStops(OpenpilotTestCase):
+  """Owner choice 2026-12-02: in town (the car's map: inside a built-up area) a stop ahead lowers to 20 km/h at any
+  speed; out of town as before (the profile's target under 70 km/h, a chime only above). Pulling away from a crawl is
+  no stop."""
+  URBAN, RURAL = 1, 2
+
+  def stop(self, v_kph, **kw):
+    v = v_kph * KPH
+    d = Drive(v_kph, **kw)
+    chimed = False
+    for _ in range(frames(4.)):
+      d.run(1, v_at=slowing(v, max(0., 3. - d.s / v), 0., 2.5))
+      chimed |= d.c.stop_ahead
+    return d, chimed
+
+  def test_in_town_to_20_at_any_speed(self):
+    for v_kph in (40, 60, 75):
+      for p in PERSONALITIES:
+        d, chimed = self.stop(v_kph, street_type=self.URBAN, personality=p)
+        assert chimed and d.c.in_town, (v_kph, p)
+        assert d.lowest_kph is not None, (v_kph, p)  # over 70 too (closed loop to 20: test_scc_long_review_regressions)
+        if v_kph <= 60:
+          assert d.lowest_kph <= 25., (v_kph, p, d.lowest_kph)  # toward 20 (the car's speed held here: the set speed
+                                                                # stays where the braking it asks for still comes from)
+    # Aggressive's own target is 30: in town it goes lower than out of town
+    town, _ = self.stop(50, street_type=self.URBAN, personality=log.LongitudinalPersonality.aggressive)
+    rural, _ = self.stop(50, street_type=self.RURAL, personality=log.LongitudinalPersonality.aggressive)
+    assert town.lowest_kph <= rural.lowest_kph - 5., (town.lowest_kph, rural.lowest_kph)
+
+  def test_out_of_town_as_before(self):
+    d, chimed = self.stop(75, street_type=self.RURAL)
+    assert chimed and not d.c.in_town and d.lowest_kph is None  # only the chime over 70
+    d, chimed = self.stop(50, street_type=self.RURAL, personality=log.LongitudinalPersonality.aggressive)
+    assert chimed and d.lowest_kph >= lc.profile_for(log.LongitudinalPersonality.aggressive).stop_target_kph - lc.ACC_GAP_BASE_KPH - 1
+
+  def test_town_from_the_limit_when_the_map_does_not_know(self):
+    for limit_kph, town in ((50, True), (90, False), (0, False)):
+      d = Drive(40, street_type=0, speed_limit=limit_kph * KPH)
+      assert d.c.in_town == town, limit_kph
+
+  def test_the_last_known_holds_through_a_gap_and_changes_take_3_s(self):
+    t = lc.Town()
+    assert t.update(1, 0., 15.)
+    for _ in range(frames(60.)):  # 900 m unknown, a 90 km/h limit read meanwhile
+      assert t.update(0, 90 * KPH, 15.)
+    for _ in range(frames(3.) - 1):  # 3 s
+      assert t.update(2, 0., 15.)
+    assert not t.update(2, 0., 15.)
+    for _ in range(frames(200.)):  # 3 km unknown: past the memory, the limit decides
+      t.update(0, 50 * KPH, 15.)
+    assert t.in_town
+
+  def test_pulling_away_from_a_crawl_is_no_stop(self):
+    v = 13 * KPH
+    d = Drive(13, street_type=self.URBAN)
+    for _ in range(frames(3.)):
+      d.run(1, v_at=lambda t: min(v + 1.5 * t, 50 * KPH))  # speeding up from 13 km/h
+      assert not d.c.stop_ahead
+    # creeping at 18 km/h, the plan easing to 10: not one the plan slows to from 23 km/h, no chime
+    v = 18 * KPH
+    d = Drive(18, street_type=self.URBAN)
+    for _ in range(frames(3.)):
+      d.run(1, v_at=slowing(v, 0.5, 10 * KPH, 1.))
+      assert not d.c.stop_ahead
+    d, chimed = self.stop(30, street_type=self.URBAN)  # a real stop from 30 still counts
+    assert chimed

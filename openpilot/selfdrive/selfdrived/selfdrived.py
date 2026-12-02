@@ -33,6 +33,8 @@ from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.con
 from openpilot.sunnypilot.selfdrive.selfdrived.button_state_tracker import ButtonStateTracker
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.selfdrive.selfdrived.fault_report import FaultReport
+from openpilot.sunnypilot.selfdrive.selfdrived.model_startup import ModelStartup
+from openpilot.sunnypilot.selfdrive.selfdrived.steer_limit_warning import SteerLimitWarning
 from openpilot.sunnypilot.selfdrive.selfdrived.jetlink_events import JetlinkEvents
 
 REPLAY = "REPLAY" in os.environ
@@ -92,6 +94,8 @@ class SelfdriveD:
     self.excessive_actuation_check = ExcessiveActuationCheck()
     self.excessive_actuation = self.params.get("Offroad_ExcessiveActuation") is not None
     self.big_model_loading = False
+    self.model_startup = ModelStartup()  # modeld's first load on every boot, held off like a big model's
+    self.steer_limit_warning = SteerLimitWarning(self.CP, DT_CTRL)  # MQB Evo Gen 2: past the rack's tested range
     self.big_model_active = False
     self.big_model_failed = False
     self.big_model_ready_t = 0.
@@ -260,6 +264,17 @@ class SelfdriveD:
     if not self.initialized:
       self.events.add(EventName.selfdriveInitializing)
       return
+
+    # modeld's first load can outlast the 6 s initialization: "Driving Model Loading" (a no-entry) rather than a
+    # Communication Issue until the model and what follows it are up (model_startup.py)
+    model_was_starting = self.model_startup.starting
+    if self.model_startup.update(self.sm) and not self.big_model_loading and EventName.bigModelLoading not in self.events.names:
+      self.events.add(EventName.bigModelLoading)
+    if model_was_starting and not self.model_startup.starting:
+      # what the hold kept from the commIssue log: anything still down when it ends (empty: the model came up in time)
+      cloudlog.event("selfdrived.model_startup_done", frame=self.sm.frame,
+                     invalid=[s for s, valid in self.sm.valid.items() if not valid],
+                     not_alive=[s for s, alive in self.sm.alive.items() if not alive])
 
     # Check for user bookmark press
     if self.sm.updated['userBookmark']:
@@ -471,7 +486,8 @@ class SelfdriveD:
     has_disable_events = self.events.contains(ET.NO_ENTRY) and (self.events.contains(ET.SOFT_DISABLE) or self.events.contains(ET.IMMEDIATE_DISABLE))
     no_system_errors = (not has_disable_events) or (len(self.events) == num_events)
     warmup_sec = 5.
-    big_model_settling = self.big_model_loading or time.monotonic() < self.big_model_ready_t + warmup_sec
+    big_model_settling = (self.big_model_loading or time.monotonic() < self.big_model_ready_t + warmup_sec
+                          or self.model_startup.starting)
     # Jetlink: for the second after a model switch, only what the switch's dropped frame delays is held
     jetlink_comm_ok = self.jetlink_events.comm_ok(self.sm)
     if not self.sm.all_checks() and no_system_errors and not big_model_settling and not jetlink_comm_ok:  # the load holds modelV2 and friends back on purpose
@@ -530,6 +546,17 @@ class SelfdriveD:
       # TODO: lac.saturated includes speed and other checks, should be pulled out
       if undershooting and turning and lac.saturated:
         self.events.add(EventName.steerSaturated)
+
+    # MQB Evo Gen 2: steering at or past how far the rack is known to follow, now or within the plan's next 2 s, in
+    # every mode openpilot steers in: "Prepare to Take Over If Needed" (a warning; the steering is not limited). Not
+    # while openpilot already asks the driver to take over (the saturation alert, a disengagement): that says more
+    CC = self.sm['carControl']
+    steer_warning = self.steer_limit_warning.update(CC.latActive, CS.vEgo, CS.aEgo, CC.actuators.curvature,
+                                                    self.sm['modelV2'], self.sm.updated['modelV2'])
+    take_over = EventName.steerSaturated in self.events.names or \
+      self.events.contains(ET.SOFT_DISABLE) or self.events.contains(ET.IMMEDIATE_DISABLE)
+    if steer_warning and not take_over:
+      self.events_sp.add(custom.OnroadEventSP.EventName.steerBeyondTested)
 
     # Check for FCW
     stock_long_is_braking = self.enabled and not self.CP.openpilotLongitudinalControl and CS.aEgo < -1.25
@@ -687,13 +714,15 @@ class SelfdriveD:
   def step(self):
     CS = self.data_sample()
     self.update_events(CS)
+    # engaged when this frame's events came in: an immediate disable has already ended it by the time of the report
+    was_engaged = self.enabled or self.mads.active
     if not self.CP.passive and self.initialized:
       self.enabled, self.active = self.state_machine.update(self.events)
     if not self.CP.notCar:
       self.mads.update(CS)
-    # a red alert keeps its drive from the deleter and leaves a report in the text log
+    # a red alert, or the steering rack refusing openpilot, keeps its drive from the deleter and leaves a report
     try:
-      self.fault_report.update(self.events, self.events_sp, self.sm, CS, self.enabled or self.mads.active,
+      self.fault_report.update(self.events, self.events_sp, self.sm, CS, was_engaged or self.enabled or self.mads.active,
                                self.mismatch_counter, self.mads.lateral_mismatch_counter)
     except Exception:
       cloudlog.exception("selfdrived.fault_report failed")

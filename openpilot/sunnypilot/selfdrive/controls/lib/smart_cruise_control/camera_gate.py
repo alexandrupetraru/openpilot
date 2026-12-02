@@ -61,18 +61,22 @@ class CameraGate:
     self.trusted_frames = 0
     self.straight_frames = 0
     self.big = None
+    self.swaps = 0
     self.point = None
     self.near_lat_acc = math.inf
 
-  def update(self, model_ok: bool, big: bool, rate_z, vel_x, t, v_ego: float, point, point_distance: float) -> bool:
+  def update(self, model_ok: bool, big: bool, rate_z, vel_x, t, v_ego: float, point, point_distance: float,
+             swaps: int = 0) -> bool:
     """One model frame. `point` is the map's limiting point (any hashable, None without one) and `point_distance`
-    its distance in meters. True: the map's target for this point is vetoed this frame."""
-    # how long the camera has run on the same model
-    if not model_ok or big != self.big:
+    its distance in meters; `swaps` modeld's count of driving-model changes. True: the map's target for this point is
+    vetoed this frame."""
+    # how long the camera has run on the same model (a swap that leaves `big` as it was still starts a new one)
+    if not model_ok or big != self.big or swaps != self.swaps:
       self.trusted_frames = 0
     else:
       self.trusted_frames += 1
     self.big = big if model_ok else None
+    self.swaps = swaps
 
     if point != self.point:
       self.point = point

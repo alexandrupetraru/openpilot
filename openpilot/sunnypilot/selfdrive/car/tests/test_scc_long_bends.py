@@ -53,12 +53,13 @@ class TestFarBends(OpenpilotTestCase):
 
   def test_a_bend_read_gently_far_ahead_starts_earlier(self):
     # like the owner's a8 bend: 58 km/h, set 60, a bend whose speed is close to the car's (here read exactly, as the
-    # plan in a test is). With the gain it starts as it comes into view, not 15 m later
+    # plan in a test is). With the gain it starts as it comes into view, not 15 m later. Standard: the owner drove it on
+    # Relaxed, whose values Standard took on 2026-12-02 (today's Relaxed starts as it comes into view either way)
     def first_active(gain):
       old = lc.CURVE_GAIN
       lc.CURVE_GAIN = gain
       try:
-        loop = Loop(58, 60, bend(200., 60., 110.), personality=2)
+        loop = Loop(58, 60, bend(200., 60., 110.), personality=1)
         while loop.car.s < 200. and not loop.scc.active:
           loop.step()
         return loop.car.s
@@ -171,8 +172,9 @@ class TestCurveInfo(OpenpilotTestCase):
   def test_the_info_is_silent_and_says_what_it_does(self):
     from types import SimpleNamespace
     from openpilot.sunnypilot.selfdrive.selfdrived.events import AudibleAlert, Priority, scc_long_curve_alert
-    for hold, want in ((False, "Curve: slowing to 45 km/h"), (True, "Curve: holding 45 km/h")):
-      long = SimpleNamespace(vTarget=45 * KPH, bendHold=hold)
+    for hold, map_bend, want in ((False, False, "Curve: slowing to 45 km/h"), (True, False, "Curve: holding 45 km/h"),
+                                 (False, True, "Curve (map): slowing to 45 km/h"), (True, True, "Curve (map): holding 45 km/h")):
+      long = SimpleNamespace(vTarget=45 * KPH, bendHold=hold, mapBend=map_bend)
       sm = {'longitudinalPlanSP': SimpleNamespace(smartCruiseControl=SimpleNamespace(longControl=long))}
       alert = scc_long_curve_alert(None, None, sm, True, 0, None)
       assert alert.alert_text_1 == want, alert.alert_text_1

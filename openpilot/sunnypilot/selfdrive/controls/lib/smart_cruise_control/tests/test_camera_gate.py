@@ -141,6 +141,14 @@ class TestCameraGate(OpenpilotTestCase):
     assert not any(reads[:TRUST_FRAMES])
     assert reads[-1]  # trusted again on the built-in model
 
+  def test_a_counted_swap_resets_the_trust_with_big_unchanged(self):
+    """modeld's swap count moves while `big` does not (a swap that fell back within its frame): untrusted again."""
+    self.trust()
+    assert self.veto(0.0)
+    reads = [self.gate.update(True, False, *plan(0.), 15., POINT, 20., 1) for _ in range(TRUST_FRAMES + VETO_PERSIST_FRAMES + 5)]
+    assert not any(reads[:TRUST_FRAMES])
+    assert reads[-1]
+
   def test_a_missing_or_invalid_model_resets_the_trust(self):
     self.trust()
     assert not self.veto(0.0, model_ok=False, n=1)
@@ -182,7 +190,7 @@ class TestMapWithCameraGate(OpenpilotTestCase):
     scc_m = SmartCruiseControlMap()
     scc_m.camera_gate = CameraGate()
     self.place(20., 5.)
-    self.run_map(scc_m, (True, False, *plan(0.2)), TRUST_FRAMES + VETO_PERSIST_FRAMES + 5)
+    self.run_map(scc_m, (True, False, *plan(0.2), 0), TRUST_FRAMES + VETO_PERSIST_FRAMES + 5)
     assert scc_m.is_active and scc_m.camera_veto
     assert scc_m.output_v_target == V_CRUISE_UNSET
     assert abs(scc_m.target_distance - 20.) < 0.5
@@ -191,7 +199,7 @@ class TestMapWithCameraGate(OpenpilotTestCase):
     scc_m = SmartCruiseControlMap()
     scc_m.camera_gate = CameraGate()
     self.place(90., 5.)
-    self.run_map(scc_m, (True, False, *plan(0.2)), TRUST_FRAMES + VETO_PERSIST_FRAMES + 5)
+    self.run_map(scc_m, (True, False, *plan(0.2), 0), TRUST_FRAMES + VETO_PERSIST_FRAMES + 5)
     assert scc_m.is_active and not scc_m.camera_veto
     assert abs(scc_m.output_v_target - max(5., MIN_V)) < 1e-6
 
@@ -199,12 +207,12 @@ class TestMapWithCameraGate(OpenpilotTestCase):
     scc_m = SmartCruiseControlMap()
     scc_m.camera_gate = CameraGate()
     self.place(20., 5.)
-    self.run_map(scc_m, (True, False, *plan(2.0)), TRUST_FRAMES + VETO_PERSIST_FRAMES + 5)
+    self.run_map(scc_m, (True, False, *plan(2.0), 0), TRUST_FRAMES + VETO_PERSIST_FRAMES + 5)
     assert scc_m.is_active and not scc_m.camera_veto and scc_m.output_v_target < V_CRUISE_UNSET
 
   def test_without_the_gate_nothing_changes(self):
     """openpilot longitudinal cars, and no camera data: the map target is applied as before."""
-    for gate, camera in ((None, (True, False, *plan(0.2))), (CameraGate(), None)):
+    for gate, camera in ((None, (True, False, *plan(0.2), 0)), (CameraGate(), None)):
       scc_m = SmartCruiseControlMap()
       scc_m.camera_gate = gate
       self.place(20., 5.)
@@ -218,14 +226,16 @@ class TestSmartCruiseControlCamera(OpenpilotTestCase):
     rate, vel, t = plan(1.2)
     msg.modelV2.orientationRate.z, msg.modelV2.orientationRate.t, msg.modelV2.velocity.x = rate, t, vel
     msg.modelV2.big = True
+    sp = messaging.new_message('modelDataV2SP')
+    sp.modelDataV2SP.modelSwaps = 3
     class SM:
       alive = {'modelV2': True}
       valid = {'modelV2': True}
 
       def __getitem__(self, k):
-        return msg.modelV2
-    model_ok, big, rz, vx, tt = SmartCruiseControl.camera(SM())
-    assert model_ok and big and abs(near_field_lat_acc(rz, vx, tt, NEAR_T) - 1.2) < 1e-3
+        return {'modelV2': msg.modelV2, 'modelDataV2SP': sp.modelDataV2SP}[k]
+    model_ok, big, rz, vx, tt, swaps = SmartCruiseControl.camera(SM())
+    assert model_ok and big and swaps == 3 and abs(near_field_lat_acc(rz, vx, tt, NEAR_T) - 1.2) < 1e-3
 
   def test_the_gate_only_on_stock_acc_with_icbm(self):
     from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP

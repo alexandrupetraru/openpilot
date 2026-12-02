@@ -322,6 +322,9 @@ def main(demo=False):
   frame_id = 0
   last_vipc_frame_id = 0
   run_count = 0
+  # every change of the driving model (a Jetlink swap or hand-back, a fallback to the small model), published so the
+  # planner distrusts the new model's first seconds: modelV2.big alone misses a swap that falls back within one frame
+  model_swaps = 0
 
   model_transform_main = np.zeros((3, 3), dtype=np.float32)
   model_transform_extra = np.zeros((3, 3), dtype=np.float32)
@@ -442,6 +445,7 @@ def main(demo=False):
         assert small_model is not None
         model_output = jetlink_adapter.small_takes_over(joined_model, small_model, bufs, transforms, inputs)
         model, joined_model, run_count = small_model, None, 0
+        model_swaps += 1
       elif not model.chestnut:
         raise
       else:
@@ -453,12 +457,14 @@ def main(demo=False):
         if chestnut_state is not None:
           chestnut_state.big = False
         run_count = 0
+        model_swaps += 1
         model_output = None
     mt2 = time.perf_counter()
     model_execution_time = mt2 - mt1
     # a swap or a hand-back stalls a frame or two: restart the dropped-frame filter's warmup, as for a chestnut's fallback
     if jetlink_adapter.handed_over(model):
       run_count, frame_drop_ratio = 0, 0.
+      model_swaps += 1
 
     if model_output is not None:
       modelv2_send = messaging.new_message('modelV2')
@@ -487,6 +493,7 @@ def main(demo=False):
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
       mdv2sp_send.valid = modelv2_send.valid
       mdv2sp_send.modelDataV2SP.laneTurnDirection = DH.lane_turn_direction
+      mdv2sp_send.modelDataV2SP.modelSwaps = model_swaps
 
       fill_driving_model_data(drivingdata_send, modelv2_send)
       fill_pose_msg(posenet_send, model_output, meta_main.frame_id, vipc_dropped_frames, meta_main.timestamp_eof, extrinsics_calibration_seen)

@@ -1,4 +1,5 @@
-"""A red alert keeps its drive from the deleter and leaves a report in the text log (fault_report.py)."""
+"""A red alert, or the steering rack refusing openpilot, keeps its drive from the deleter and leaves a report in the text
+log (fault_report.py)."""
 import os
 import tempfile
 import unittest
@@ -14,10 +15,11 @@ from openpilot.sunnypilot.selfdrive.selfdrived.fault_report import FaultReport, 
 EventNameSP = custom.OnroadEventSP.EventName
 
 
-def _cs():
+def _cs(temporary=False, permanent=False, pressed=False):
   return SimpleNamespace(vEgo=20., standstill=False, cruiseState=SimpleNamespace(enabled=True, available=True),
-                         steerFaultTemporary=False, steerFaultPermanent=True, steeringPressed=False, steeringTorque=0.,
-                         steeringAngleDeg=3., canValid=True, gasPressed=False, brakePressed=False)
+                         steerFaultTemporary=temporary, steerFaultPermanent=permanent, steeringPressed=pressed,
+                         steeringTorque=120. if pressed else 0., steeringAngleDeg=3., canValid=True, gasPressed=False,
+                         brakePressed=False)
 
 
 def _sm():
@@ -60,8 +62,16 @@ class TestFaultReport(unittest.TestCase):
     assert current_segment(self.root) == os.path.join(self.root, '000000a2--def--1')
     assert current_segment(os.path.join(self.root, 'missing')) is None
 
+  def test_current_segment_is_not_the_last_touched_one(self):
+    # loggerd rotating 1 -> 2: it creates segment 2, then unlinks segment 1's lock files, touching 1 last
+    os.mkdir(os.path.join(self.root, '000000a2--def--2'))
+    os.utime(os.path.join(self.root, '000000a2--def--2'), (2e9, 2e9))
+    os.utime(os.path.join(self.root, '000000a2--def--1'), (2e9 + 5, 2e9 + 5))
+    os.mkdir(os.path.join(self.root, '000000a2--def--10'))  # and segment 10 sorts after 2, not before
+    assert current_segment(self.root) == os.path.join(self.root, '000000a2--def--10')
+
   def test_lkas_fault_is_reported_and_kept_even_when_not_engaged(self):
-    new = self.fr.update(self._events(EventName.steerUnavailable), EventsSP(), _sm(), _cs(), engaged=False)
+    new = self.fr.update(self._events(EventName.steerUnavailable), EventsSP(), _sm(), _cs(permanent=True), engaged=False)
     assert new == ['steerUnavailable']
     assert self.preserved == [os.path.join(self.root, '000000a2--def--1')]
     (args, kw), = self.logged
@@ -90,6 +100,69 @@ class TestFaultReport(unittest.TestCase):
     self.now[0] += 60.
     assert self.fr.update(ev, EventsSP(), _sm(), _cs(), engaged=True) == ['controlsMismatch']
     assert len(self.preserved) == 2
+
+  def test_rack_fault_with_hands_on_the_wheel_is_kept(self):
+    # MQB Evo Gen 2 in a roundabout: the rack faults while the driver steers along, so car_events raises no alert at all
+    assert self.fr.update(Events(), EventsSP(), _sm(), _cs(temporary=True, pressed=True), engaged=True) == ['steerFault']
+    assert self.preserved == [os.path.join(self.root, '000000a2--def--1')]
+    (_, kw), = self.logged
+    assert kw['car']['steerFaultTemporary'] is True and kw['car']['steeringPressed'] is True
+
+  def test_rack_fault_under_a_quiet_alert_is_kept(self):
+    # hands just off the wheel: only the quiet orange alert, which is no take-over alert. Kept as a rack fault; the
+    # take-over alert that may follow is reported under its own name
+    new = self.fr.update(self._events(EventName.steerTempUnavailableSilent), EventsSP(), _sm(), _cs(temporary=True),
+                         engaged=True)
+    assert new == ['steerFault']
+    self.now[0] += 1.
+    sp_alert = self.fr.update(self._events(EventName.steerTempUnavailable), EventsSP(), _sm(), _cs(temporary=True),
+                              engaged=True)
+    assert sp_alert == ['steerTempUnavailable'] and len(self.preserved) == 2
+
+  def test_rack_fault_that_ends_the_engagement_still_counts(self):
+    assert self.fr.update(Events(), EventsSP(), _sm(), _cs(), engaged=True) == []
+    self.now[0] += 2.  # the fault disengaged openpilot (or paused MADS) a moment ago
+    assert self.fr.update(Events(), EventsSP(), _sm(), _cs(temporary=True), engaged=False) == ['steerFault']
+
+  def test_rack_states_without_openpilot_steering_are_not_faults(self):
+    # the rack starting up (temporary until it reports), or long after openpilot last steered
+    assert self.fr.update(Events(), EventsSP(), _sm(), _cs(temporary=True), engaged=False) == []
+    self.fr.update(Events(), EventsSP(), _sm(), _cs(), engaged=True)
+    self.now[0] += 30.
+    assert self.fr.update(Events(), EventsSP(), _sm(), _cs(temporary=True), engaged=False) == []
+    assert self.preserved == []
+
+  def test_a_lasting_rack_fault_is_kept_once_where_it_started(self):
+    # a rack latched for 10 min with openpilot (MADS) still counting as engaged: one kept segment, the first, so the
+    # deleter's 5 newest kept never push it out
+    for _ in range(60000):
+      self.fr.update(Events(), EventsSP(), _sm(), _cs(temporary=True), engaged=True)
+      self.now[0] += 0.01
+    assert len(self.preserved) == 1
+    # the same with its take-over alert standing the whole time
+    self.fr.update(Events(), EventsSP(), _sm(), _cs(), engaged=True)
+    for _ in range(60000):
+      self.fr.update(self._events(EventName.steerTempUnavailable), EventsSP(), _sm(), _cs(temporary=True), engaged=True)
+      self.now[0] += 0.01
+    assert len(self.preserved) == 2
+
+  def test_a_new_rack_fault_is_kept_again(self):
+    self.fr.update(Events(), EventsSP(), _sm(), _cs(temporary=True), engaged=True)
+    self.now[0] += 1.
+    self.fr.update(Events(), EventsSP(), _sm(), _cs(), engaged=True)  # the rack came back
+    self.now[0] += 120.
+    assert self.fr.update(Events(), EventsSP(), _sm(), _cs(temporary=True), engaged=True) == ['steerFault']
+    assert len(self.preserved) == 2
+
+  def test_at_most_a_few_segments_kept_per_boot(self):
+    # the deleter protects only its 5 newest kept segments: a fault coming back every minute keeps the first 3, and every
+    # report is still logged
+    for _ in range(8):
+      self.fr.update(Events(), EventsSP(), _sm(), _cs(), engaged=True)
+      self.fr.update(Events(), EventsSP(), _sm(), _cs(temporary=True), engaged=True)
+      self.now[0] += 61.
+    assert len(self.preserved) == fault_report.MAX_PRESERVED == 3
+    assert len(self.logged) == 8 and [kw['preserved'] for _, kw in self.logged] == [True] * 3 + [False] * 5
 
   def test_a_broken_sm_still_reports(self):
     assert self.fr.update(self._events(EventName.steerUnavailable), EventsSP(), {}, None, engaged=False) == ['steerUnavailable']

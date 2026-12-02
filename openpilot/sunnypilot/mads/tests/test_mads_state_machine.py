@@ -9,7 +9,7 @@ See the LICENSE.md file in the root directory for more details.
 from openpilot.cereal import custom
 from openpilot.common.realtime import DT_CTRL
 from openpilot.sunnypilot.mads.state import StateMachine, SOFT_DISABLE_TIME
-from openpilot.selfdrive.selfdrived.events import ET, NormalPermanentAlert, Events
+from openpilot.selfdrive.selfdrived.events import ET, NormalPermanentAlert, Events, EventName
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP, EVENTS_SP
 from openpilot.common.test import OpenpilotTestCase
 
@@ -118,6 +118,23 @@ class TestMADSStateMachine(OpenpilotTestCase):
     self.state_machine.update()
     assert self.state_machine.state == State.paused
     self.clear_events()
+
+  def test_driving_model_loading_at_boot_is_refused_not_paused(self):
+    # Jetlink's second after a swap lets a MADS enable wait in paused through bigModelLoading; modeld's first load on
+    # every boot (model_startup.py) stands in for the commIssue that refused MADS, so it still refuses: paused, MADS
+    # would steer silently once the last no-entry cleared
+    from types import SimpleNamespace
+    for starting, chestnut_loading, expected in ((False, False, State.paused), (True, False, State.disabled),
+                                                 (True, True, State.paused)):
+      self.mads.selfdrive.jetlink_events = SimpleNamespace(no_entry=True)
+      self.mads.selfdrive.model_startup = SimpleNamespace(starting=starting)
+      self.mads.selfdrive.big_model_loading = chestnut_loading
+      self.state_machine.state = State.disabled
+      self.events.add(EventName.bigModelLoading)
+      self.events_sp.add(make_event([ET.ENABLE]))
+      self.state_machine.update()
+      assert self.state_machine.state == expected, (starting, chestnut_loading)
+      self.clear_events()
 
   def test_override_lateral(self):
     self.state_machine.state = State.enabled

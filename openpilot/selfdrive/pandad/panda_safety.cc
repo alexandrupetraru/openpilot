@@ -52,7 +52,16 @@ std::vector<std::string> PandaSafety::fetchCarParams() {
   if (!params_.getBool("ControlsReady")) {
     return {};
   }
-  return {params_.get("CarParams"), params_.get("CarParamsSP")};
+  // Both or neither: an empty read (params mid-write, or cleared) would otherwise reach setSafetyMode, where capnp's
+  // getRoot on the empty buffer throws and aborts pandad (sunnypilot #2126, from #1889: two SIGABRTs on a car). Empty
+  // here leaves the panda in its pre-car mode (none of openpilot's steering or cruise messages pass) and the next loop,
+  // 100 ms on, tries again
+  std::string car_params = params_.get("CarParams");
+  std::string car_params_sp = params_.get("CarParamsSP");
+  if (car_params.empty() || car_params_sp.empty()) {
+    return {};
+  }
+  return {car_params, car_params_sp};
 }
 
 // TODO-SP: Use structs instead of vector

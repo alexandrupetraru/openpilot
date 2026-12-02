@@ -1,3 +1,4 @@
+import glob
 import os
 import operator
 import platform
@@ -113,6 +114,43 @@ def or_(*fns):
 def and_(*fns):
   return lambda *args: operator.and_(*(fn(*args) for fn in fns))
 
+class AudioProcess(RestartingPythonProcess):
+  """micd and soundd: started once the sound card exists, and started again if they die (from zoompilot 413507f96f).
+  A comma 3X whose sound card registered 30 s into a slow boot lost a whole drive: both gave up opening their stream a
+  second before the card came up, and manager never starts a self-exited process again, so processNotRunning blocked
+  engaging until a reboot. Until the card is there, and through a restart's backoff, they report shouldBeRunning with
+  nothing running, so engaging stays refused rather than silent (no alert sounds)."""
+  # soundd tries to open its stream for ~30 s before it gives up: a death that soon is a start that failed, so it backs
+  # off and reports down (engaging refused) rather than being started again at once, unseen, with no sound
+  QUICK_DEATH = 45.0
+
+  def __init__(self, *args, **kwargs):
+    super().__init__(*args, **kwargs)
+    self.wanted = False
+
+  @staticmethod
+  def sound_card_present() -> bool:
+    return PC or bool(glob.glob("/dev/snd/pcmC*"))
+
+  def start(self) -> None:
+    if self.proc is None and not self.sound_card_present():
+      self.wanted = True
+      return
+    super().start()  # its reap of a dead proc goes through stop()
+    self.wanted = True
+
+  def stop(self, *args, **kwargs):
+    self.wanted = False
+    return super().stop(*args, **kwargs)
+
+  def get_process_state_msg(self):
+    state = super().get_process_state_msg()
+    if self.wanted and self.proc is None:
+      state.name = self.name
+      state.shouldBeRunning = True
+    return state
+
+
 procs = [
   DaemonProcess("manage_athenad", "openpilot.system.athena.manage_athenad", "AthenadPid"),
 
@@ -125,7 +163,7 @@ procs = [
   PythonProcess("webcamerad", "openpilot.system.camerad.webcam.camerad", driverview, enabled=WEBCAM),
   PythonProcess("proclogd", "openpilot.system.proclogd", only_onroad, enabled=platform.system() != "Darwin"),
   PythonProcess("journald", "openpilot.system.journald", only_onroad, platform.system() != "Darwin"),
-  PythonProcess("micd", "openpilot.system.micd", iscar),
+  AudioProcess("micd", "openpilot.system.micd", iscar),
   PythonProcess("timed", "openpilot.system.timed", always_run, enabled=not PC),
 
   PythonProcess("modeld", "openpilot.selfdrive.modeld.modeld", and_(only_onroad, is_stock_model)),
@@ -135,7 +173,7 @@ procs = [
 
   PythonProcess("sensord", "openpilot.system.sensord.sensord", only_onroad, enabled=not PC),
   PythonProcess("ui", "openpilot.selfdrive.ui.ui", always_run),
-  PythonProcess("soundd", "openpilot.selfdrive.ui.soundd", driverview),
+  AudioProcess("soundd", "openpilot.selfdrive.ui.soundd", driverview),
   PythonProcess("locationd", "openpilot.selfdrive.locationd.locationd", only_onroad),
   NativeProcess("_pandad", "openpilot/selfdrive/pandad", ["./pandad"], always_run, enabled=False),
   PythonProcess("calibrationd", "openpilot.selfdrive.locationd.calibrationd", only_onroad),

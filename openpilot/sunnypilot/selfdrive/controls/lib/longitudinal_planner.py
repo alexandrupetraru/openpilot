@@ -153,7 +153,16 @@ class LongitudinalPlannerSP:
       sccLong.coarseSteps = long.coarse_steps
       sccLong.profile = int(long.profile_raw)
       sccLong.bendHold = long.bend_hold
+      sccLong.inTown = bool(long.in_town)
+      sccLong.carMapState = int(self.scc.car_map_bends.state) if self.scc.car_map_bends is not None else 0
+      sccLong.crestBothMaps = bool(self.scc.long_crest)
       sccLong.vHold = float(long.hold_v)
+      sccLong.mapBend = long.map_bend
+      sccLong.mapBends = min(long.map_used, 255)
+      sccLong.mapState = int(self.scc.map_bends.state) if self.scc.map_bends is not None else 0
+      sccLong.mapPhantoms = min(len(long.map_phantoms), 65535)
+      sccLong.mapBendDist = [float(p[0]) for p in self.scc.map_pts[:64]]
+      sccLong.mapBendCurv = [float(p[1]) for p in self.scc.map_pts[:64]]
 
     # Speed Limit
     speedLimit = longitudinalPlanSP.speedLimit

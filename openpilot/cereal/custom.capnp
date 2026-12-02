@@ -272,6 +272,15 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
       profile @18 :UInt8 = 1;       # Driving Personality in use (log.LongitudinalPersonality: 0 aggressive, 1 standard, 2 relaxed)
       bendHold @19 :Bool;           # in or just before a bend: the set speed is not raised past the speed the car had
       vHold @20 :Float32;           # m/s, the bend hold's cap, 255 when idle
+      mapBend @21 :Bool;            # slowing for a bend the map sees ahead of the camera (map_bends.py)
+      mapBends @22 :UInt8;          # map bends in use this frame
+      mapState @23 :UInt8;          # map_bends.MapState: 0 no map, 1 no good fix, 2 off the mapped road, 3 wrong heading, 4 past its end, 5 in use, 6 dead-reckoned
+      mapPhantoms @24 :UInt16;      # map nodes the camera saw as straight this drive (not used again)
+      mapBendDist @25 :List(Float32);  # m, the map bends handed to SCC-L (margin taken off), for replays
+      mapBendCurv @26 :List(Float32);  # 1/m, their curvatures
+      inTown @27 :Bool;             # in town by the car's map (inside a built-up area): a stop ahead lowers to 20 at any speed
+      carMapState @28 :UInt8;       # car_map_bends.CarMapBends: 0 no route, 1 in use, 2 carried on without a unique position
+      crestBothMaps @29 :Bool;      # the owner's toggle: a bend both maps show is not ruled out by the camera before it sees it
     }
 
     enum LongState {
@@ -413,6 +422,7 @@ struct OnroadEventSP @0xda96579883444c35 {
     blendfulEnabled @31;    # infiniteCable2 (its @26 / @27 were taken by Jetlink and SCC-L on this branch)
     blendfulDisabled @32;
     sccLongCurve @33;       # SCC-L: slowing for, or holding the speed in, a bend (silent info)
+    steerBeyondTested @34;  # MQB Evo Gen 2: steering at or past how far the rack is known to follow (prepare to take over)
   }
 }
 
@@ -508,6 +518,11 @@ struct CarStateSP @0xb86e6369214c01c8 {
   speedLimit @0 :Float32;
   speedLimitAhead @1 :Float32;          # m/s, the most demanding lower limit on the car's likely route ahead, 0 for none
   speedLimitAheadDistance @2 :Float32;  # m to it
+  # the car's map (VW PSD) on its most likely route: bend segments ahead as (start, end) pairs, curvature linear between
+  routeAheadValid @3 :Bool;
+  routeCurvatureDist @4 :List(Float32);  # m
+  routeCurvature @5 :List(Float32);      # 1/m, signed (left > 0)
+  streetType @6 :UInt8;                  # current road: 0 unknown, 1 inside a built-up area, 2 outside, 3 motorway
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {
@@ -530,6 +545,7 @@ struct ModelDataV2SP @0xa1680744031fdb2d {
   blendfulLeftProb @7 :Float32;
   blendfulRightProb @8 :Float32;
   blendfulLaneWidth @9 :Float32;
+  modelSwaps @10 :UInt32;  # times the driving model changed since modeld started (a Jetlink swap or hand-back, a fallback)
 
   enum TurnDirection {
     none @0;

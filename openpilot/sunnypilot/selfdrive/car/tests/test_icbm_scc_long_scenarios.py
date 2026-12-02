@@ -22,7 +22,7 @@ from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.con
 from openpilot.sunnypilot.selfdrive.car.tests.stock_acc_plant import StockAccPlant
 from openpilot.sunnypilot.selfdrive.car.tests.test_icbm_hold_set_speed import UNSET, _Params, _cc, _cs, _lp_sp
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.camera_gate import TRUST_FRAMES
-from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.long_controller import LongInputs, SmartCruiseControlLong
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.long_controller import LEAD_MARGIN_KPH, LongInputs, SmartCruiseControlLong
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.tests.test_long_controller import road_plan, bend
 
 ButtonEvent = car.CarState.ButtonEvent
@@ -61,6 +61,10 @@ class Loop:
       p["v"] = [v + self.noise(t) for v, t in zip(p["v"], p["t"], strict=True)]
     return p
 
+  def extra_inputs(self) -> dict:
+    """More LongInputs fields for a subclass (the map's bends, test_scc_long_map.py)."""
+    return {}
+
   def lead_now(self):
     if self.lead is None:
       return {}
@@ -72,7 +76,8 @@ class Loop:
       self.scc.update(LongInputs(long_enabled=True, long_override=override, v_ego=self.car.v, a_ego=self.car.a,
                                  cluster=self.car.set_kph * CV.KPH_TO_MS,
                                  ceiling=self.ceiling * CV.KPH_TO_MS, model_ok=True, coarse_steps=self.coarse,
-                                 personality=self.personality, big=self.big, **self.plan(), **self.lead_now()))
+                                 personality=self.personality, big=self.big, **self.plan(), **self.lead_now(),
+                                 **self.extra_inputs()))
       lp = _lp_sp()
       long = lp.smartCruiseControl.longControl
       long.available = True
@@ -144,7 +149,7 @@ class TestSccLongClosedLoop(OpenpilotTestCase):
     loop = Loop(60, 70, plan_v=lambda car_, t: max(40 / 3.6, car_.v - 1.5 * t), lead=lead)
     loop.drive(30.)
     lowest_set = min(st for _, _, st in loop.trace)
-    assert lowest_set >= 40 + 7 - 1, lowest_set
+    assert lowest_set >= 40 + LEAD_MARGIN_KPH - 1, lowest_set
     # and the car keeps up when the lead speeds up: the set speed was never pulled down to the lead's
     loop.drive(20.)
     assert loop.car.v_kph > 65, loop.car.v_kph
@@ -216,7 +221,7 @@ class TestSccLongClosedLoop(OpenpilotTestCase):
       for personality in (2, 1, 0):  # relaxed, standard, aggressive
         prof = lc.profile_for(personality)
         loop = Loop(60, 60, bend(300., 70., 44.), personality=personality, big=big).drive(until_s=370.)
-        assert loop.peak_lat < prof.a_lat_v[0] + 0.7, (big, personality, loop.peak_lat)
+        assert loop.peak_lat < lc.a_lat_limit(10., prof) + 0.7, (big, personality, loop.peak_lat)
         lows.append(min(st for _, _, st in loop.trace))
         loop.drive(30.)
         assert loop.car.set_kph == 60, (big, personality)
@@ -224,5 +229,7 @@ class TestSccLongClosedLoop(OpenpilotTestCase):
         quiet = Loop(90, 90, noise=lambda t, rng=rng: rng.uniform(-1., 1.) * min(1., t / 10.) * 1.1,
                      personality=personality, big=big).drive(300.)
         assert quiet.car.presses == 0, (big, personality, quiet.car.presses)
-      assert lows[0] < lows[1] < lows[2], (big, lows)
+      # every profile is held to the steering's limit in a town bend (long_controller.A_LAT_PLAN_MAX): Relaxed is never
+      # faster than Standard, nor Standard than Aggressive
+      assert lows[0] <= lows[1] <= lows[2], (big, lows)
 

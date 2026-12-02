@@ -32,7 +32,8 @@ def scc_long_curve_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubM
   long = sm['longitudinalPlanSP'].smartCruiseControl.longControl
   speed = round(long.vTarget * (CV.MS_TO_KPH if metric else CV.MS_TO_MPH))
   unit = "km/h" if metric else "mph"
-  message = f"Curve: holding {speed} {unit}" if long.bendHold else f"Curve: slowing to {speed} {unit}"
+  where = "Curve (map)" if long.mapBend else "Curve"
+  message = f"{where}: holding {speed} {unit}" if long.bendHold else f"{where}: slowing to {speed} {unit}"
   return Alert(
     message,
     "",
@@ -310,6 +311,16 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
 
   EventNameSP.sccLongCurve: {
     ET.WARNING: scc_long_curve_alert,
+  },
+
+  # steer_limit_warning.py: openpilot keeps steering; the driver gets a hand ready. One short chime per bend. LOW: never
+  # in front of a take-over alert (an equal priority shows the newest), which selfdrived also keeps it from joining
+  EventNameSP.steerBeyondTested: {
+    ET.WARNING: Alert(
+      "Prepare to Take Over If Needed",
+      "Sharp bend: steering at its tested limit",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .2),
   },
 
   EventNameSP.sccLongCurveAhead: {

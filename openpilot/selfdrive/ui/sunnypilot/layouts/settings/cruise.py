@@ -38,6 +38,10 @@ SCC_L_DESC = tr_noop("The driving model sets the speed: ICBM lowers the car's se
 SCC_L_HOLD_REQUIRED = tr_noop("Turn on ICBM: Hold Set Speed to use SCC-L.")
 SCC_L_COARSE_DESC = tr_noop("Big speed changes in 10 km/h steps of the stalk's rocker, then 1 km/h presses to land exactly " +
                             "(never past the target). Turn on only after the supervised on-car test in the Tiguan notes.")
+SCC_L_CREST_DESC = tr_noop("A bend both maps show (OpenStreetMap and the car's own) is not cancelled by the camera before " +
+                           "the camera can see it, as over a hill crest: the slowdown for it carries on. If both maps are " +
+                           "wrong about a bend, the car slows more for it before the camera rules it out (in testing 100 to " +
+                           "45 km/h instead of 52). Needs Smart Cruise Control - Map.")
 SCC_V_REPLACED_DESC = tr_noop("Replaced by SCC-L while SCC-L is on.")
 
 
@@ -83,6 +87,11 @@ class CruiseLayout(Widget):
       description=tr(SCC_L_COARSE_DESC),
       param="SccLongCoarseSteps")
 
+    self.scc_l_crest_toggle = toggle_item_sp(
+      title=tr("SCC-L: Keep Map Bends Over Crests"),
+      description=tr(SCC_L_CREST_DESC),
+      param="SccLongCrestBothMaps")
+
     self.accel_boost_toggle = toggle_item_sp(
       title=tr("Acceleration Boost"),
       description=tr("Adds a small push on top of sunnypilot's own acceleration, stronger in Aggressive and gentler in Relaxed. " +
@@ -121,6 +130,7 @@ class CruiseLayout(Widget):
       self.scc_m_toggle,
       self.scc_l_toggle,
       self.scc_l_coarse_toggle,
+      self.scc_l_crest_toggle,
       self.accel_boost_toggle,
       self.custom_acc_toggle,
       self.custom_acc_short_increment,
@@ -231,6 +241,7 @@ class CruiseLayout(Widget):
     self.scc_l_toggle.set_visible(icbm_car)
     if not icbm_car:
       self.scc_l_coarse_toggle.set_visible(False)
+      self.scc_l_crest_toggle.set_visible(False)
       return
     hold = self.icbm_hold_toggle.action_item.get_state()
     # needs Hold to turn on; can always be turned off
@@ -241,6 +252,9 @@ class CruiseLayout(Widget):
     vw = ui_state.CP is not None and ui_state.CP.brand == "volkswagen"
     self.scc_l_coarse_toggle.set_visible(vw and self.scc_l_toggle.action_item.get_state())
     self.scc_l_coarse_toggle.action_item.set_enabled(ui_state.is_offroad())
+    # the car's own map (the second of the two maps) is a VW's
+    self.scc_l_crest_toggle.set_visible(vw and self.scc_l_toggle.action_item.get_state())
+    self.scc_l_crest_toggle.action_item.set_enabled(ui_state.is_offroad())
 
   def _on_custom_acc_toggle(self, state):
     self.custom_acc_short_increment.set_visible(state)

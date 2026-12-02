@@ -42,7 +42,12 @@ class StateMachine:
   def check_contains_in_list(self) -> bool:
     gears = GEARS_ALLOW_PAUSED
     jetlink = getattr(self.selfdrive, 'jetlink_events', None)
-    if jetlink is not None and jetlink.no_entry:
+    # ...but never while bigModelLoading stands in for the commIssue of modeld's first load on every boot
+    # (model_startup.py): that refused MADS, and paused it would steer silently once the last no-entry cleared, which
+    # another still starting (calibration, a slow service) can stretch well into a drive
+    startup = getattr(self.selfdrive, 'model_startup', None)
+    model_starting = startup is not None and startup.starting and not getattr(self.selfdrive, 'big_model_loading', False)
+    if jetlink is not None and jetlink.no_entry and not model_starting:
       # Jetlink's second after a big-model swap: a MADS enable then (a main-on edge, never repeated) waits in paused
       # and resumes on its own once the big model is ready, rather than being refused and left off with main on.
       # Only Jetlink's no-entry: a chestnut's own load keeps refusing

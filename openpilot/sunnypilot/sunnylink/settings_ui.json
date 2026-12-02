@@ -1134,6 +1134,29 @@
                   "type": "offroad_only"
                 }
               ]
+            },
+            {
+              "key": "SccLongCrestBothMaps",
+              "widget": "toggle",
+              "title": "SCC-L: Keep Map Bends Over Crests",
+              "description": "A bend both maps show (OpenStreetMap and the car's own) is not cancelled by the camera before the camera can see it, as over a hill crest: the slowdown for it carries on. If both maps are wrong about a bend, the car slows more for it before the camera rules it out (in testing 100 to 45 km/h instead of 52). Needs Smart Cruise Control - Map.",
+              "visibility": [
+                {
+                  "type": "param",
+                  "key": "SmartCruiseControlLong",
+                  "equals": true
+                },
+                {
+                  "type": "capability",
+                  "field": "brand",
+                  "equals": "volkswagen"
+                }
+              ],
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                }
+              ]
             }
           ]
         }
