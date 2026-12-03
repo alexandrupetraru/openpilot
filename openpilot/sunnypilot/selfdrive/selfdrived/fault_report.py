@@ -80,7 +80,7 @@ def _preserve(path: str) -> bool:
 class FaultReport:
   def __init__(self, log_root: str | None = None, clock=time.monotonic):
     if log_root is None:
-      from openpilot.system.hardware.hw import Paths
+      from openpilot.common.hardware.hw import Paths
       log_root = Paths.log_root()
     self.log_root = log_root
     self.clock = clock

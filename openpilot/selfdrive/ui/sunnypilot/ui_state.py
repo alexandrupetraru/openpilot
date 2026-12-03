@@ -229,11 +229,13 @@ class UIStateSP:
       if not has_bsm(CP, self.CP_SP):
         self.params.remove("AutoLaneChangeBsmDelay")
     else:
-      # No CarParams: clear all car-dependent params as safety default
+      # No CarParams: clear all car-dependent params as safety default.
+      # A manually pinned CarPlatformBundle still needs the alpha flag at boot, before card publishes CarParams.
       self.params.remove("EnforceTorqueControl")
       self.params.remove("NeuralNetworkLateralControl")
       self.params.remove("LateralJerkTorqueController")
-      self.params.remove("AlphaLongitudinalEnabled")
+      if not self.params.get("CarPlatformBundle"):
+        self.params.remove("AlphaLongitudinalEnabled")
 
     # ICBM: clear if not available or if full longitudinal control is active
     if self.CP_SP is not None:
