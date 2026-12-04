@@ -313,6 +313,16 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.WARNING: scc_long_curve_alert,
   },
 
+  # longitudinal_planner.py / selfdrived: a speed feature that raised is paused, never taking its process down; built
+  # afresh once disengaged. The car's ACC keeps the set speed where it is meanwhile
+  EventNameSP.sccFault: {
+    ET.WARNING: Alert(
+      "Smart Cruise Paused: Error",
+      "Speed control resumes when you re-engage",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.none, AudibleAlert.prompt, 1.),
+  },
+
   # steer_limit_warning.py: openpilot keeps steering; the driver gets a hand ready. One short chime per bend. LOW: never
   # in front of a take-over alert (an equal priority shows the newest), which selfdrived also keeps it from joining
   EventNameSP.steerBeyondTested: {

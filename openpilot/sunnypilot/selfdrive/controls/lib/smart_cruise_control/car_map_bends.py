@@ -64,6 +64,7 @@ class CarMapBends:
   def ahead(self, valid: bool, dists, curvs, v_ego: float, dt: float) -> list[tuple[float, float, tuple, float, float]]:
     """(distance, curvature, node, margin, curvature until the camera confirms) per bend point ahead, its distance
     already shortened by the margin, as map_bends.MapBends.ahead() with the fifth for SCC-L's unconfirmed target."""
+    v_ego, dt = float(v_ego), float(dt)  # the odometer adds these up: plain floats, never numpy
     self.odo += max(v_ego, 0.) * dt
     margin = MARGIN_M
     if valid and len(dists) == len(curvs) and len(dists) % 2 == 0:

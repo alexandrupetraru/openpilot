@@ -423,6 +423,7 @@ struct OnroadEventSP @0xda96579883444c35 {
     blendfulDisabled @32;
     sccLongCurve @33;       # SCC-L: slowing for, or holding the speed in, a bend (silent info)
     steerBeyondTested @34;  # MQB Evo Gen 2: steering at or past how far the rack is known to follow (prepare to take over)
+    sccFault @35;           # a sunnypilot speed feature (SCC, speed limits) or ICBM hit an error: paused until re-engaged
   }
 }
 

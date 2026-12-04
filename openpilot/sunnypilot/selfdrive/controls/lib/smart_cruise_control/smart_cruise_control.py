@@ -75,6 +75,9 @@ class SmartCruiseControl:
     return self.map_pts
 
   def update(self, sm: messaging.SubMaster, long_enabled: bool, long_override: bool, v_ego: float, a_ego: float, v_cruise: float) -> None:
+    # plain floats: plannerd's speed is a numpy scalar once it has run engaged, and carried into the maps' distances it
+    # made SCC-L's flags numpy, which capnp refuses (2026-12-04: plannerd died at the first map bend of two drives)
+    v_ego, a_ego, v_cruise = float(v_ego), float(a_ego), float(v_cruise)
     if self.long is not None:
       self._read_long_params(long_enabled)
     camera = self.camera(sm) if self.map.camera_gate is not None else None

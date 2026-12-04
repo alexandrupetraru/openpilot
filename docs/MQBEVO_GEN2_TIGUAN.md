@@ -638,6 +638,57 @@ SCC-L and the SCC-Map camera gate distrust the model for 5 s after any of them; 
 **Unchanged:** the owner's 6 drives replay identically in every profile, with 10 km/h steps on and off. The only
 difference is the removed false chime.
 
+## plannerd crashed at the first map bend: fixed, and errors contained (2026-12-04)
+
+**What happened.** Both drives on 2026-12-04 (routes `000000ba` and `000000bc`) ended in "TAKE CONTROL IMMEDIATELY /
+Process Not Running: plannerd", about 3.5 and 5 minutes in, and openpilot stayed unavailable until the ignition was
+cycled.
+- **The trigger:** each time, SCC-L was about to slow for a map bend 200-220 m ahead, at 52-56 km/h.
+- **The error:** `capnp KjException: Tried to set field 'active' ... unsupported type numpy.bool`.
+- **The cause:** once engaged, openpilot's planner keeps its speed as a numpy scalar (`np.clip`) and hands it to SCC.
+  The map bends' distances (both maps' dead reckoning) carried it, so a map bend's slowdown made SCC-L's flags numpy
+  booleans, which capnp refuses. Camera bends and stops never touched it, which is why it only showed with map bends.
+- **Why it never recovered:** manager does not restart a process that died: plannerd stayed dead until the ignition
+  was cycled.
+- **Reproduced** by replaying route `000000ba` through the real SP planner with the planner's numpy speed: the same
+  exception at 207.3 s (the car: 207.8 s).
+
+**Fixed at the cause.** Plain floats at every entry point: `SmartCruiseControl.update`, both map-bend sources,
+`LongitudinalPlannerSP.update_targets`, SCC-L's `_publish`. Every field the planner publishes is coerced (bool, float,
+int, numpy scalars to Python).
+
+**Contained, in layers.**
+1. **The SP planner** (`longitudinal_planner.py`) runs each feature apart: SCC (vision, map, SCC-L), the speed-limit
+   resolver, Speed Limit Assist and the e2e alerts.
+   - One that raises is paused for the rest of the engagement: its targets are dropped and the alert "Smart Cruise
+     Paused: Error / Speed control resumes when you re-engage" shows (`sccFault`).
+   - Meanwhile ICBM holds the car's set speed where it is: it never raises it into a bend a paused SCC-L was slowing
+     for, and the driver's + / - still move it.
+   - Once disengaged it is built afresh (at most once a second), so the next engagement starts clean.
+   - A section of `longitudinalPlanSP` that cannot be filled is sent with its targets unset, never half filled.
+2. **plannerd** skips a frame that raises (logged at most every 5 s). If frames keep failing for 1 s, it exits.
+3. **manager** restarts plannerd when it dies (`RestartingPythonProcess`): a crash costs a few seconds and a
+   re-engagement, not the rest of the drive.
+4. **selfdrived:** ICBM raising is contained (built afresh, inactive, tried again after 1 s, the driver told for 3 s),
+   and so is the steering warning.
+5. **The car interface** (opendbc VW `carstate.py`): the car's speed limits and map (PSD) raising leave no limit and no
+   route for that frame; steering and cruise carry on.
+
+**Tests:**
+- `test_planner_robustness`: the crash itself with the planner's numpy speed into a map bend, numpy values published,
+  a refused value, a raising feature paused, alerted and rebuilt, all features failing, and plannerd restarted by
+  manager.
+- `test_selfdrived_sp_guards`, and opendbc `TestGen2SpeedLimitsNeverTakeCarStateDown`.
+- **Mutation-checked:**
+  - with the type fixes undone, the crash test fails and the guard reports the same capnp exception (SCC-L paused, no
+    crash);
+  - with the carstate guard undone, its test raises.
+
+**Red lights that day (small model all day: the Jetlink link never came up, "no phone dialed in").**
+- Three of the four stops were seen by the model late or not at all: 1 s before the driver braked, or never.
+- At the fourth, the model showed it 3 s ahead. SCC-L asked for 20 km/h within a second, but ICBM still held off its
+  1.9 s after the driver's own Set and + presses, and the driver braked first.
+
 ## The car's own Lane Assist overrides openpilot (2026-11-23)
 
 **What happened.** Night, light rain, wet road with streetlight streaks along the lane, left-hand curve at 64 km/h

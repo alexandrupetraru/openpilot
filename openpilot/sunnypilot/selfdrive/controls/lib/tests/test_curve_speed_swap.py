@@ -15,7 +15,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import Lon
 
 
 def _planner(vision_enabled: bool, openpilot_longitudinal: bool):
-  return SimpleNamespace(scc=SimpleNamespace(vision=SimpleNamespace(enabled=vision_enabled)),
+  return SimpleNamespace(scc=SimpleNamespace(vision=SimpleNamespace(enabled=vision_enabled)), faulted=set(),
                          openpilot_longitudinal=openpilot_longitudinal, curve_speed=CurveSpeed(DT_MDL), dt=DT_MDL)
 
 
@@ -35,6 +35,14 @@ class TestCurveSpeedSwap(OpenpilotTestCase):
     planner = _planner(True, True)
     LongitudinalPlannerSP._update_curve_speed(planner)
     planner.scc.vision.enabled = False
+    LongitudinalPlannerSP._update_curve_speed(planner)
+    self.assertIsInstance(planner.curve_speed, CurveSpeed)
+
+  def test_paused_scc_hands_curves_back_to_upstream(self):
+    # SCC paused after an error (longitudinal_planner.py): upstream's curve offset slows for bends meanwhile
+    planner = _planner(True, True)
+    LongitudinalPlannerSP._update_curve_speed(planner)
+    planner.faulted.add('scc')
     LongitudinalPlannerSP._update_curve_speed(planner)
     self.assertIsInstance(planner.curve_speed, CurveSpeed)
 

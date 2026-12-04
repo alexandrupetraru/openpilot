@@ -59,6 +59,11 @@ TurnDirection = custom.ModelDataV2SP.TurnDirection
 IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
 
 
+ICBM_RETRY_S = 1.0         # s after an ICBM failure before it runs again (built afresh)
+ICBM_FAULT_ALERT_S = 3.0   # s the driver is told after one
+SP_FAILURE_LOG_S = 10.     # s between logs of the same failure
+
+
 class SelfdriveD:
   def __init__(self, CP=None, CP_SP=None, CP_IC=None):
     self.params = Params()
@@ -205,6 +210,11 @@ class SelfdriveD:
     self.mads = ModularAssistiveDrivingSystem(self)
     self.fault_report = FaultReport()
     self.icbm = IntelligentCruiseButtonManagement(self.CP, self.CP_SP)
+    # ICBM or the steering warning raising never takes selfdrived down: ICBM is built afresh (no presses, the car's ACC
+    # keeps its set speed) and tried again after ICBM_RETRY_S, the driver told while engaged; the warning is skipped
+    self.icbm_retry_frames = 0
+    self.icbm_fault_frames = 0
+    self.sp_failure_log_t: dict[str, float] = {}
 
     self.car_events_sp = CarSpecificEventsSP(self.CP, self.CP_SP)
 
@@ -551,8 +561,12 @@ class SelfdriveD:
     # every mode openpilot steers in: "Prepare to Take Over If Needed" (a warning; the steering is not limited). Not
     # while openpilot already asks the driver to take over (the saturation alert, a disengagement): that says more
     CC = self.sm['carControl']
-    steer_warning = self.steer_limit_warning.update(CC.latActive, CS.vEgo, CS.aEgo, CC.actuators.curvature,
-                                                    self.sm['modelV2'], self.sm.updated['modelV2'])
+    try:
+      steer_warning = self.steer_limit_warning.update(CC.latActive, CS.vEgo, CS.aEgo, CC.actuators.curvature,
+                                                      self.sm['modelV2'], self.sm.updated['modelV2'])
+    except Exception:
+      self._log_sp_failure("steer_limit_warning")
+      steer_warning = False
     take_over = EventName.steerSaturated in self.events.names or \
       self.events.contains(ET.SOFT_DISABLE) or self.events.contains(ET.IMMEDIATE_DISABLE)
     if steer_warning and not take_over:
@@ -588,8 +602,34 @@ class SelfdriveD:
     # road from a reset history: ICBM may lower the set speed then but never raise it
     # SCC-L only: ICBM never raises on a plan that stopped arriving
     plan_fresh = self.sm.frame - self.sm.recv_frame['longitudinalPlanSP'] <= PLAN_STALE_FRAMES
-    self.icbm.run(CS, self.sm['carControl'], self.sm['longitudinalPlanSP'], self.is_metric, force_decel=self.sm['controlsState'].forceDecel,
-                  hold_raise=self.jetlink_events.link_lost, plan_fresh=plan_fresh)
+    self._run_icbm(CS, plan_fresh)
+
+  def _log_sp_failure(self, what: str) -> None:
+    """In an except block: the traceback, at most every SP_FAILURE_LOG_S for the same feature."""
+    now = time.monotonic()
+    if now - self.sp_failure_log_t.get(what, -SP_FAILURE_LOG_S) >= SP_FAILURE_LOG_S:
+      self.sp_failure_log_t[what] = now
+      cloudlog.exception(f"selfdrived: {what} failed")
+
+  def _run_icbm(self, CS, plan_fresh: bool) -> None:
+    self.icbm_fault_frames = max(0, self.icbm_fault_frames - 1)
+    if self.icbm_retry_frames > 0:
+      self.icbm_retry_frames -= 1
+    else:
+      try:
+        self.icbm.run(CS, self.sm['carControl'], self.sm['longitudinalPlanSP'], self.is_metric,
+                      force_decel=self.sm['controlsState'].forceDecel, hold_raise=self.jetlink_events.link_lost,
+                      plan_fresh=plan_fresh)
+      except Exception:
+        self._log_sp_failure("icbm")
+        self.icbm_retry_frames = int(ICBM_RETRY_S / DT_CTRL)
+        self.icbm_fault_frames = int(ICBM_FAULT_ALERT_S / DT_CTRL)
+        try:
+          self.icbm = IntelligentCruiseButtonManagement(self.CP, self.CP_SP)  # inactive: no presses until it runs again
+        except Exception:
+          self._log_sp_failure("icbm rebuild")
+    if self.icbm_fault_frames > 0 and self.enabled:
+      self.events_sp.add(custom.OnroadEventSP.EventName.sccFault)
 
   def data_sample(self):
     _car_state = messaging.recv_one(self.car_state_sock)
@@ -787,7 +827,10 @@ class SelfdriveD:
           self.personality = personality_param
 
       self.mads.read_params()
-      self.icbm.read_params()
+      try:
+        self.icbm.read_params()
+      except Exception:
+        self._log_sp_failure("icbm params")
       time.sleep(0.1)
 
   def personality_write_thread(self, evt):

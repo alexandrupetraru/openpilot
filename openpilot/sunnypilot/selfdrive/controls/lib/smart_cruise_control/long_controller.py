@@ -1118,7 +1118,8 @@ class SmartCruiseControlLong:
   def _publish(self, inp: LongInputs, cand: Candidate | None, state, lane_change: bool, out: float = V_CRUISE_UNSET,
                reason=LongReason.none) -> None:
     self.state = state
-    self.active = out < V_CRUISE_UNSET
+    out = float(out)  # plain: a numpy value here made every flag below numpy, which capnp refuses
+    self.active = bool(out < V_CRUISE_UNSET)
     # a new event: the slowdown starts, another term takes over as it starts, or the binding point jumps ahead (the
     # next bend). The driver's + / RES drops one event, so it must never cover the next bend
     new_event = self.active and not self.was_active

@@ -121,6 +121,7 @@ class MapBends:
   def ahead(self, fix: Fix, v_ego: float, dt: float) -> list[tuple[float, float, tuple[float, float], float]]:
     """(distance, curvature, node, margin) per map bend ahead, its distance already shortened by the margin (the best
     estimate is distance + margin); [] when the map is not used (self.state says why)."""
+    v_ego, dt = float(v_ego), float(dt)  # every distance carried on from these: plain floats, never numpy
     if len(self.nodes) < 2:  # mapd has no path now (it may clear it without a fix): what was placed, dead-reckoned
       self.stray_s = 0.
       return self._reckon(v_ego, dt, MapState.none)
