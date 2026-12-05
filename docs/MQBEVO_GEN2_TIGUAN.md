@@ -689,6 +689,81 @@ int, numpy scalars to Python).
 - At the fourth, the model showed it 3 s ahead. SCC-L asked for 20 km/h within a second, but ICBM still held off its
   1.9 s after the driver's own Set and + presses, and the driver braked first.
 
+## Map phantoms in town and slowdowns too early: fixed (2026-12-05)
+
+**What the owner reported** after city drives on Relaxed with 5b480d47e8: many phantom slowdowns from the map, and
+for real bends the slowdown came far too early; it should account for the car's current speed.
+
+**What the logs and the closed loop showed** (routes `000000ba`, `bb`, `bc` replayed with the logged OSM points and the
+car's own map; `map_sim` with the fitted ACC):
+- **Phantoms:** in town the maps' sharp "bends" are mostly junction corners on the path they guessed (VW's most likely
+  path, mapd's way), which the car drives straight through.
+  - An unconfirmed map corner took the car from 50 to 36-44 km/h.
+  - The camera could rule it out only 8 s before, by which time the car had been slowing for 5 s or more.
+  - On the city drives, 11 map slowdowns in 36 min: at least 2 on roads driven straight, and one taking a gentle
+    town bend (R 190 m) from 75 to 52 km/h.
+- **Too early:** a bend's slowdown started at the profile's `a_start`, as soon as it came into view: Relaxed's is
+  0.12 m/s^2. A map bend started at `a_start` + 0.3.
+  - The set speed came down 1.4-2.1 x the distance the ACC needs (at its 0.8 m/s^2).
+  - The car then crawled at the bend's speed for 4.5-7 s before it.
+  - On the logs, map slowdowns began 14-20 s before the bend.
+
+**What changed** (`long_controller.py`):
+1. **The maps' bends are used out of town only.** In town (the car's map: inside a built-up area, `Town`) they are
+   ignored. With the town unknown (no position on the car's map yet, no limit), they are used only once the car has
+   been over 60 km/h, and not again under 50 (a running bend slowdown carries on). The camera handles town bends.
+2. **Just in time, from the current speed.** A bend's slowdown, the camera's or a map's, starts once reaching its speed
+   from the speed the car will have there needs the profile's `curve_a_start`: Relaxed 0.5, Standard 0.55, Aggressive
+   0.62 m/s^2, under the ACC's 0.8. The ACC is then asked for about that braking. The model's and stops' terms keep
+   `a_start`.
+3. **An unconfirmed map bend** still only lowers to the speed from which the ACC can finish once the camera confirms
+   it. It now starts on the bend's own speed at `curve_a_start`, and only if that held speed is a real drop.
+4. **A map bend the camera rules out while the car is slowing for it is held, not sped back up for.** The set speed
+   stays where it is until the bend's place is in the camera's near field. Over a crest (the camera sees 80 m) the
+   camera reads straight; without this the car sped back up and met a hairpin from 90 at 46 km/h.
+5. **`Town`** no longer starts "out of town" from nothing: the car's map's first word is taken at once. Before, the
+   map was used for the first 3 s of a drive in town.
+6. **New logged fields:** `longControl.mapOff` (the maps not used now) and `mapDropHold`.
+
+**Results, closed loop** (the map tests' 12 bends from 50 to 130 km/h, typical fix and the car's map; "start" is where
+the set speed first came down, as a multiple of the distance the ACC needs at its 0.8 m/s^2; "crawl" is the time at the
+bend's speed, within 5 km/h, before it):
+
+| | Before: start, crawl | After: start, crawl |
+|---|---|---|
+| Relaxed, map bends | 1.40-2.11 x, 4.5-7.1 s | 1.09-1.83 x, 3.6-6.7 s |
+| Standard, map bends | 1.13-1.82 x, 3.5-6.1 s | 1.13-1.77 x, 3.5-6.0 s |
+| Aggressive, map bends | 1.18-1.79 x, 3.2-5.2 s | 1.16-1.68 x, 2.5-5.1 s |
+| Relaxed, town bends (camera) | 1.09-1.47 x, 3.6-5.1 s | 1.09-1.29 x, 3.6-4.4 s |
+
+| | Before | After |
+|---|---|---|
+| Map junction corner in town, 50 km/h (Relaxed) | 50 -> 36-44 km/h | nothing |
+| Hairpin from 90 over a crest, one map | 3.52 m/s^2, 1 raise | 3.21 m/s^2, no raise |
+| R40 from 70 over a crest, one map | 4.21 m/s^2, 4 raises | 3.10 m/s^2, no raise |
+
+- No bend in any profile was taken over the plan's limit or raised an alert it did not raise before.
+- A phantom out of town costs the same, within 1 km/h either way; a car-map one at 100 km/h about 1.5 km/h more (the
+  hold).
+
+**Results on the logs:**
+- **City (open loop, Relaxed):** map slowdowns went from 11 to 3 in 36 min. All 3 are out of town: real bends at 85
+  and 112 km/h, and a sharp turn already being driven at 25 km/h.
+- **National roads and motorway at night** (route `a8`, car map): curve slowdowns 8 -> 6, 54 -> 44.5 s slowed,
+  phantoms 1 -> 0, misses 0 -> 0, "Slow Down" 3 -> 3.
+- **The full SP planner over `ba`, `bc` and `a8`** (planner numpy speeds): no exception, nothing paused.
+
+**What the town gate gives up.** On a 70 km/h town road into an R 60 m bend, the camera alone is a little late:
+2.3-2.4 m/s^2, with "Slow Down" 6 s before (`test_what_the_town_gives_up`).
+
+**Tests:**
+- `test_long_controller` `TestMapsNotInTown`, and the profile table.
+- `test_scc_long_map`:
+  - `TestMapsNotInTown`;
+  - tighter early limits: start at most 1.8 x, crawl 8 / 7.5 / 7 s, down from 2.2 x and 8.5 / 8 / 7.5 s;
+  - the town corner from 50 is the camera's;
+  - phantoms tested out of town.
+
 ## The car's own Lane Assist overrides openpilot (2026-11-23)
 
 **What happened.** Night, light rain, wet road with streetlight streaks along the lane, left-hand curve at 64 km/h

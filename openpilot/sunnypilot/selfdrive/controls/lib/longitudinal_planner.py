@@ -259,6 +259,8 @@ class LongitudinalPlannerSP:
     sccLong.mapBends = min(int(long.map_used), 255)
     sccLong.mapState = int(self.scc.map_bends.state) if self.scc.map_bends is not None else 0
     sccLong.mapPhantoms = min(len(long.map_phantoms), 65535)
+    sccLong.mapOff = bool(long.map_off)
+    sccLong.mapDropHold = bool(long.drop_hold)
     sccLong.mapBendDist = [num(p[0]) for p in self.scc.map_pts[:64]]
     sccLong.mapBendCurv = [num(p[1]) for p in self.scc.map_pts[:64]]
     # the set speed ICBM lowers to: last, and only once everything above went in, so a half-filled message never asks

@@ -281,6 +281,9 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
       inTown @27 :Bool;             # in town by the car's map (inside a built-up area): a stop ahead lowers to 20 at any speed
       carMapState @28 :UInt8;       # car_map_bends.CarMapBends: 0 no route, 1 in use, 2 carried on without a unique position
       crestBothMaps @29 :Bool;      # the owner's toggle: a bend both maps show is not ruled out by the camera before it sees it
+      mapOff @30 :Bool;             # the maps' bends are not used now: in town, or the town unknown and the car not yet over 60 km/h
+      mapDropHold @31 :Bool;        # a map bend the camera ruled out while slowing for it: the set speed held, not raised, until
+                                    # the camera sees its place close (a real bend over a crest)
     }
 
     enum LongState {

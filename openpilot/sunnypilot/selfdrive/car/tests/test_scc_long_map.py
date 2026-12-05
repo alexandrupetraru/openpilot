@@ -11,11 +11,15 @@ down: its lag at the start speed, braking at its cap, and the profile's entry ma
 
   on time:   the bend taken at no more than the plan's lateral limit (+0.1), entered no more than ENTRY_OVER_KPH over
              its speed, no alert before it;
-  not early: the first set-speed lowering at START_MIN..START_MAX x the distance the ACC needs (SCC-L starts gently, at
-             its profile's start braking + MAP_A_START_ADD, where the ACC could brake at 0.8), the car at the bend's
-             speed (within 5 km/h) for no more than CRAWL_MAX_S before it (the profile's entry margin, the fix's margin
-             and the ACC's slow last few km/h: ~50 m before a hairpin or a town corner on a weak fix), and the set speed
-             never raised on the way.
+  not early: the first set-speed lowering at START_MIN..START_MAX x the distance the ACC needs (SCC-L starts where
+             reaching the bend's speed needs the profile's curve_a_start, 0.55-0.62 m/s^2, under the ACC's 0.8), the
+             car at the bend's speed (within 5 km/h) for no more than CRAWL_MAX_S before it (the profile's entry margin,
+             the fix's margin and the ACC's slow last few km/h), and the set speed never raised on the way. 2026-12-05
+             (the owner, on Relaxed: "slow downs way too early"): from 1.0-2.2 x and 7.5-8.5 s to the values below.
+
+The maps' bends are used out of town only (long_controller.MAP_UNSURE_ON_KPH): in town their sharp bends are mostly
+junction corners the car drives straight through. The car's map tells town from not (street_type); with it unknown, as
+in most drives here, the maps wait until the car is over 60 km/h, so the town corner from 50 is the camera's alone.
 
 The car's own map (its route on CAN, car_map_bends.py) is a second source: alone (no GPS fix good enough, no OSM data)
 it must time every bend the same, read as coarse as it is on the owner's drives (its curvature 0.60-1.16 of the real
@@ -37,8 +41,10 @@ from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import lon
 RELAXED, STANDARD, AGGRESSIVE = 2, 1, 0
 PEAK_MAX = lc.A_LAT_PLAN_MAX + 0.1
 ENTRY_OVER_KPH = 3.
-START_MIN, START_MAX = 1.0, 2.2
-CRAWL_MAX_S = {RELAXED: 8.5, STANDARD: 8., AGGRESSIVE: 7.5}
+START_MIN, START_MAX = 1.0, 1.8
+CRAWL_MAX_S = {RELAXED: 8., STANDARD: 7.5, AGGRESSIVE: 7.}
+CAMERA_ALONE = ("town corner R20 from 50",)  # under MAP_UNSURE_ON_KPH with the town unknown: the maps are not used
+TOWN, RURAL_ROAD = 1, 2  # the car's map's street type (LongInputs.street_type)
 
 # name: (speed km/h, straight before the bend m, radius m)
 BENDS = {
@@ -101,6 +107,7 @@ def run(bend: str, signal: str | None, personality: int = STANDARD, coarse: bool
   res["bend_kph"] = bend_speed_kph(r, prof)
   res["start"] = (res["lowered_m"] or 0.) / needed_m(v, res["bend_kph"], prof)
   res["map_bend"] = loop.map_bend_frames
+  res["bend"] = bend
   return res
 
 
@@ -115,7 +122,8 @@ class TestMapBendTiming(OpenpilotTestCase):
     self.assertIsNone(res["warn"], show(res))
 
   def assert_not_early(self, res, personality=STANDARD):
-    self.assertGreater(res["map_bend"], 0, show(res))  # the map timed it, not the camera
+    # the map timed it, not the camera; or, under 60 km/h with the town unknown, the camera alone
+    self.assertEqual(res["map_bend"] > 0, res["bend"] not in CAMERA_ALONE, show(res))
     self.assertGreaterEqual(res["start"], START_MIN, show(res))
     self.assertLessEqual(res["start"], START_MAX, show(res))
     self.assertLessEqual(res["crawl_s"], CRAWL_MAX_S[personality], show(res))
@@ -185,8 +193,9 @@ class TestCarMapBends(OpenpilotTestCase):
           self.assertGreaterEqual(res["start"], START_MIN, show(res))
           self.assertLessEqual(res["start"], START_MAX, show(res))
           self.assertLessEqual(res["crawl_s"], CRAWL_MAX_S[STANDARD], show(res))
-          # read sharper than it is, the first slowdown may go a little under what the camera then reads: one raise
-          self.assertLessEqual(res["raises"], 1 if car_map == "car map reads 16 % sharp" else 0, show(res))
+          # read sharper than it is, the first slowdown may go a little under what the camera then reads: a 1 km/h raise
+          # or two back up at the bend
+          self.assertLessEqual(res["raises"], 2 if car_map == "car map reads 16 % sharp" else 0, show(res))
           self.assertLessEqual(res["v_in"], res["bend_kph"] + ENTRY_OVER_KPH, show(res))
           self.assertGreaterEqual(res["v_in"], res["bend_kph"] - 5., show(res))  # not taken needlessly slow
 
@@ -208,12 +217,14 @@ class TestCarMapBends(OpenpilotTestCase):
     self.assertIsNone(res["warn"], show(res))
 
   def test_a_car_map_bend_that_is_not_there(self):
-    # the car's map has a bend the road does not (its likely route was not the car's): 10 of 575 on the owner's drives
-    for v, at, r, max_drop in ((100, 450, 50, 38), (70, 300, 20, 23), (130, 700, 250, 40), (50, 200, 15, 5)):
+    # the car's map has a bend the road does not (its likely route was not the car's): 10 of 575 on the owner's drives.
+    # Once ruled out the set speed is held, not raised, until the camera sees the place close (2026-12-05, for a real
+    # bend over a crest): ~1.5 km/h more at 100 than when it was raised at once
+    for v, at, r, max_drop in ((100, 450, 50, 40), (70, 300, 20, 23), (130, 700, 250, 40), (50, 200, 15, 5)):
       with self.subTest(v=v, r=r):
         road = Road([(at + 900., None, 0)])
         loop = run_to_end(MapLoop(v, v, road, use_map=False, personality=STANDARD, coarse=True,
-                                  car_map=CarMap(extra=[(at, 60., r)])), road)
+                                  car_map=CarMap(extra=[(at, 60., r)]), street_type=RURAL_ROAD), road)
         tr = np.array(loop.trace)
         self.assertLessEqual(v - tr[:, 1].min(), max_drop)
         self.assertEqual(loop.alerts, [])
@@ -237,12 +248,13 @@ class TestMapFaults(OpenpilotTestCase):
 
   def test_a_bend_that_is_not_there(self):
     # the map has a bend the road does not (mapd matched the wrong way): the camera rules it out 8 s before it (a real
-    # one reads 70-90 % there), the slowdown up to then is the cost, once, without an alert
+    # one reads 70-90 % there), the slowdown up to then is the cost, once, without an alert. Out of town (the 50 km/h
+    # one: in town, or with the town unknown, the maps are not used under 60, TestMapsNotInTown)
     for v, at, r, max_drop in ((100, 450, 50, 36), (70, 300, 20, 27), (130, 700, 250, 36), (50, 200, 15, 13)):
       with self.subTest(v=v, r=r):
         road = Road([(at + 900., None, 0)])
         mroad = Road([(at, None, 0), (60., r, 1), (900., None, 0)])
-        loop = self.drive(v, road, mroad)
+        loop = self.drive(v, road, mroad, street_type=RURAL_ROAD)
         tr = np.array(loop.trace)
         low = int(np.argmin(tr[:, 1]))
         self.assertLessEqual(v - tr[low, 1], max_drop)
@@ -252,7 +264,7 @@ class TestMapFaults(OpenpilotTestCase):
         self.assertEqual(loop.alerts, [])
         self.assertTrue(loop.scc.map_phantoms)
         # remembered for the drive: past it again, nothing
-        again = MapLoop(v, v, road, map_road=mroad, personality=STANDARD, coarse=True, gps=Gps(2., 3.))
+        again = MapLoop(v, v, road, map_road=mroad, personality=STANDARD, coarse=True, gps=Gps(2., 3.), street_type=RURAL_ROAD)
         again.scc.map_phantoms = set(loop.scc.map_phantoms)
         again = run_to_end(again, road)
         self.assertGreaterEqual(np.array(again.trace)[:, 1].min(), v - 1.)
@@ -329,3 +341,58 @@ class TestCrestWithBothMaps(OpenpilotTestCase):
           tr = np.array(loop.trace)
           self.assertLessEqual(v - tr[:, 1].min(), max_drop)
           self.assertEqual(loop.alerts, [])
+
+
+class TestMapsNotInTown(OpenpilotTestCase):
+  """2026-12-05, the owner on a city drive: "a lot of phantom slowdowns (map)". In town the maps' sharp bends are mostly
+  junction corners on the path they guessed (VW's most likely path, mapd's way), which the car drives straight through,
+  and at town speeds the camera sees a bend in time for the ACC: in town (the car's map) the maps are not used, nor with
+  the town unknown under 60 km/h. A junction corner both maps show costs nothing there; a real town bend is the camera's,
+  on time."""
+
+  def corner_not_there(self, v, street_type, r=15.):
+    road = Road([(1200., None, 0)])
+    mroad = Road([(300., None, 0), (max(r * 1.2, 30.), r, 1), (900., None, 0)])
+    loop = MapLoop(v, v, road, map_road=mroad, personality=RELAXED, coarse=True, gps=Gps(2., 3.),
+                   car_map=CarMap(extra=[(300., max(r * 1.2, 30.), r)]), street_type=street_type)
+    return run_to_end(loop, road)
+
+  def test_a_junction_corner_the_maps_show_costs_nothing_in_town(self):
+    for v in (30, 50, 70):
+      for r in (15., 30.):
+        with self.subTest(v=v, r=r):
+          loop = self.corner_not_there(v, TOWN, r)
+          tr = np.array(loop.trace)
+          self.assertGreaterEqual(tr[:, 1].min(), v - 1.)
+          self.assertEqual((loop.map_used_frames, loop.map_bend_frames, loop.alerts), (0, 0, []))
+
+  def test_with_the_town_unknown_only_over_60(self):
+    loop = self.corner_not_there(50, 0)
+    self.assertGreaterEqual(np.array(loop.trace)[:, 1].min(), 49.)
+    self.assertEqual(loop.map_used_frames, 0)
+    # out of town the same corner is the map's (bounded, TestMapFaults)
+    self.assertGreater(self.corner_not_there(50, RURAL_ROAD).map_used_frames, 0)
+
+  def test_a_town_bend_is_the_camera_s_on_time(self):
+    for personality in (RELAXED, STANDARD, AGGRESSIVE):
+      for v, r in ((50, 20), (50, 30), (50, 50), (60, 40)):
+        with self.subTest(personality=personality, v=v, r=r):
+          loop, (a, b) = drive_bend(v, 300., r, personality=personality, gps=Gps(2., 3.), car_map=CarMap(),
+                                    street_type=TOWN)
+          res = bend_result(loop, loop.road, a, b)
+          self.assertEqual(loop.map_bend_frames, 0)
+          self.assertLessEqual(res["peak"], PEAK_MAX, show(res))
+          self.assertIsNone(res["warn"], show(res))
+          self.assertLessEqual(res["v_in"], bend_speed_kph(r, lc.profile_for(personality)) + ENTRY_OVER_KPH, show(res))
+
+  def test_what_the_town_gives_up(self):
+    # a 70 km/h town road into an R 60 m bend: the camera alone is a little late, under the steering's tested limit and
+    # with "Slow Down" in good time. Pinned, so a change that makes it worse shows
+    for personality in (RELAXED, STANDARD, AGGRESSIVE):
+      with self.subTest(personality=personality):
+        loop, (a, b) = drive_bend(70, 300., 60., personality=personality, gps=Gps(2., 3.), car_map=CarMap(),
+                                  street_type=TOWN)
+        res = bend_result(loop, loop.road, a, b)
+        self.assertLessEqual(res["peak"], 2.4, show(res))
+        if res["peak"] > PEAK_MAX:
+          self.assertGreaterEqual(res["warn"], 5., show(res))

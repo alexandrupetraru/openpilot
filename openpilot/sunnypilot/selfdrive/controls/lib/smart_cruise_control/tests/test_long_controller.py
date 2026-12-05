@@ -325,6 +325,10 @@ class TestSccLongProfiles(OpenpilotTestCase):
     # each profile on its own side of Standard in every value (the search keeps them there), and apart where it shows
     assert rel.a_lat_v[0] < std.a_lat_v[0] < agg.a_lat_v[0] and rel.a_lat_v[1] <= std.a_lat_v[1] < agg.a_lat_v[1]
     assert rel.a_start < std.a_start < agg.a_start
+    # a bend's slowdown starts later than the model's, still in the profiles' order, under the ACC's 0.8 m/s^2 cap
+    assert std.curve_a_start == lc.CURVE_A_START and rel.curve_a_start <= std.curve_a_start <= agg.curve_a_start
+    assert all(p.a_start < p.curve_a_start <= lc.ACC_DECEL_CAP - 0.15 for p in (rel, std, agg))
+    assert all(lc.curve_profile(p).a_start == p.curve_a_start for p in (rel, std, agg))
     assert rel.min_drop_kph <= std.min_drop_kph <= agg.min_drop_kph
     assert rel.release_s >= std.release_s >= agg.release_s
     assert rel.restore_delay_s > std.restore_delay_s > agg.restore_delay_s
@@ -513,6 +517,58 @@ class TestSccLongLandingAndProjection(OpenpilotTestCase):
       alerted |= d.c.slow_down
     assert alerted
 
+
+
+def map_corner(at_m, radius):
+  """The maps' points for a sharp corner at_m ahead (mapd's: (distance, curvature, node, margin))."""
+  return [(at_m + 5. * i, 1. / radius, (46.77 + i * 1e-5, 23.6), 5.) for i in range(6)]
+
+
+class TestMapsNotInTown(OpenpilotTestCase):
+  """2026-12-05, the owner on a city drive: "a lot of phantom slowdowns (map)". In town the maps' sharp bends are mostly
+  junction corners on the path they guessed, driven straight through: not used there. Out of town as before; with the
+  town not known, only once the car has been over MAP_UNSURE_ON_KPH."""
+  URBAN, RURAL = 1, 2
+
+  def corner(self, v_kph, street_type, at_m=300., seconds=5., **kw):
+    """A straight road as far as the camera sees, a map corner (R 20 m) at_m ahead coming closer, beyond where the
+    camera may rule it out: the drive (its lowest output, in km/h, None if nothing was lowered)."""
+    d = Drive(v_kph, street_type=street_type, **kw)
+    for _ in range(frames(seconds)):
+      d.run(1, map_pts=map_corner(max(at_m - d.s, 1.), 20.))
+    return d
+
+  def test_in_town_a_map_corner_does_nothing(self):
+    for v_kph in (40, 50, 70):
+      for p in PERSONALITIES:
+        d = self.corner(v_kph, self.URBAN, personality=p)
+        assert d.c.in_town and d.c.map_off and d.c.map_used == 0, (v_kph, p)
+        assert d.lowest_kph is None, (v_kph, p, d.lowest_kph)
+
+  def test_out_of_town_the_map_still_slows(self):
+    for v_kph in (50, 70):
+      d = self.corner(v_kph, self.RURAL, at_m=4. * v_kph)
+      assert not d.c.in_town and not d.c.map_off and d.c.map_bend
+      assert d.lowest_kph is not None and d.lowest_kph <= v_kph - 4, (v_kph, d.lowest_kph)
+
+  def test_town_unknown_only_once_fast(self):
+    # nothing known (no street type, no limit): under 60 the maps are not used, over it they are
+    slow = self.corner(50, 0)
+    assert not slow.c.town.sure and slow.c.map_off and slow.lowest_kph is None
+    fast = self.corner(70, 0)
+    assert not fast.c.map_off and fast.lowest_kph is not None
+    # a limit of 50 says town
+    town = self.corner(70, 0, speed_limit=50 * KPH)
+    assert town.c.town.sure and town.c.in_town and town.c.map_off and town.lowest_kph is None
+
+  def test_a_running_slowdown_carries_on_under_the_unknown_town_threshold(self):
+    c = SmartCruiseControlLong()
+    inp = LongInputs(v_ego=70 * KPH)
+    assert c._map_allowed(inp)
+    c.curve.active = True  # slowing for a bend: the map stays in use below 50
+    assert c._map_allowed(LongInputs(v_ego=45 * KPH))
+    c.curve.active = False
+    assert not c._map_allowed(LongInputs(v_ego=45 * KPH))
 
 
 class TestTownStops(OpenpilotTestCase):

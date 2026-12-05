@@ -26,9 +26,13 @@ minute. So:
     STOP_TOWN_KPH at any speed; out of town only under STOP_LOWER_MAX_KPH, to the profile's target (the ACC cannot go
     below 20 km/h, the driver brakes); always a "Stop ahead" chime.
 * When to act and what to command come from the stock ACC: it brakes by how far the set speed is under the car's
-  speed (acc_gap). A term acts once the binding point needs A_START, and commands max(target, vEgo - gap(a_req)):
-  the set speed follows the car down at the plan's timing rather than dropping at once, which the ACC would answer late
-  and hard. The presses the cluster still needs before a lower set speed bites count as lag (L_eff).
+  speed (acc_gap). A term acts once the binding point needs A_START (a bend, the camera's or a map's: CURVE_A_START,
+  reckoned from the car's speed now, so a bend far ahead at town speed starts nothing until the ACC needs to), and
+  commands max(target, vEgo - gap(a_req)): the set speed follows the car down at the plan's timing rather than
+  dropping at once, which the ACC would answer late and hard. The presses the cluster still needs before a lower set
+  speed bites count as lag (L_eff).
+* The maps' bends (map_bends.py, car_map_bends.py) only out of town: in town they are mostly junction corners the car
+  drives straight through, and the camera sees a town bend in time (MAP_UNSURE_ON_KPH).
 * Within an event the output only goes down; it rises when the demand has been RELEASE_KPH above it for RELEASE_S,
   and then only as far as the next dip in the horizon. ICBM's 1.5 s restore delay applies after that. At the driver's
   set speed the same hysteresis: an event starts only RELEASE_KPH under it and ends at it only after the release time.
@@ -46,6 +50,7 @@ stock ACC's response is fitted (2026-11-28, below); the rest was checked on that
 """
 import dataclasses
 from dataclasses import dataclass, field
+import functools
 import math
 
 import numpy as np
@@ -138,11 +143,18 @@ MAP_ZONE_M = 60.           # m around a confirmed or dropped node that counts as
 MAP_MATCH_M = 25.          # m, or MAP_MATCH_FRAC of the distance, around a map bend where the camera's read is taken
 MAP_MATCH_FRAC = 0.15
 MAP_MEMORY_MAX = 4000      # nodes remembered as confirmed or dropped in a drive
-# A map bend starts a slowdown once reaching the bend's own speed (not the held one) needs this much more than the
-# profile's a_start: the map sees a bend far beyond the camera, and a start at the profile's gentle a_start (0.12-0.3)
-# would begin ~130 m before the ACC needs to, on the road ahead of the cars behind; this leaves the ACC margin under its
-# 0.8 m/s^2 cap for the rest after the camera confirms
-MAP_A_START_ADD = 0.3
+# Not in town (2026-12-05, the owner: "a lot of phantom slowdowns (map)" on a city drive). In town the maps' sharp bends
+# are mostly junction corners on the path they guessed (VW's most likely path, mapd's way), which the car drives straight
+# through, and at town speeds the camera sees a bend in time for the ACC. So in town (the car's map, Town) the maps' bends
+# are not used. With the town not known (the car's map has no position yet, no limit known) they are used only once the
+# car has been over MAP_UNSURE_ON_KPH, and not again under MAP_UNSURE_OFF_KPH (a running bend slowdown carries on).
+MAP_UNSURE_ON_KPH = 60.
+MAP_UNSURE_OFF_KPH = 50.
+# A map bend the camera rules out while the car is slowing for it is not sped back up for at once: the set speed is held
+# where it is until the bend's place comes into the camera's near field (NEAR_T), then released. Over a crest the camera
+# sees the road ending and reads straight; started just in time (CURVE_A_START) the car was still fast when it did, sped
+# back up, and met a hairpin from 90 over a crest at 46 km/h (6.5 m/s^2, closed loop) instead of 34. A bend that is
+# really not there costs a few seconds more at the speed already reached, never a lower one.
 
 STEER_START_T = 4.         # s of plan a bend is slowed for on that alone: further out a curvature gain of up to x1.19
                            # (CURVE_GAIN) made bends read right look tighter, short phantom slowdowns on the replay
@@ -211,6 +223,17 @@ ACC_ACCEL_MAX = 0.9        # m/s^2 the stock ACC speeds up at most (logged: +0.4
 PRESS_RATE_KPH = 5.        # km/h per s: one 1 km/h press per 0.2 s
 PRESS_RATE_COARSE_KPH = 15.  # km/h per s with 10 km/h steps: taps confirmed one by one, the last 10 km/h by 1 km/h
 A_START = 0.23             # m/s^2: a term acts once its point needs this (Standard)
+# A bend's slowdown (the camera's or a map's) starts once reaching the bend's speed from the car's speed now needs this
+# much braking, and the ACC is asked for about that from then on (Standard; each profile has its own curve_a_start).
+# 2026-12-05, the owner on Relaxed: "for actual curves I get slow downs way too early, it should take into consideration
+# the current speed". A bend had started at the profile's a_start (Relaxed 0.12 m/s^2, Standard 0.23), as soon as it
+# came into view, and a map bend at a_start + 0.3: in closed loop the set speed came down 1.4-2.1 x the distance the ACC
+# needs (at its 0.8 cap) and the car then crawled at the bend's speed for 4.5-7 s before it. Started here, from the speed
+# the car will have there (still speeding up toward its set speed, projected()), it starts where the ACC needs to, with
+# the rest of its 0.8 m/s^2 as margin for a bend that reads sharper as it comes closer (closed loop, Standard: 1.3-1.4 x,
+# 3.5-5.8 s; 0.6 let a car-map bend read 40 % gentle at 130 km/h sound "Slow Down", 0.68 on Aggressive town bends seen
+# by the camera alone). The model's and stops' terms keep a_start: the model times its own slowdowns.
+CURVE_A_START = 0.55
 
 # --- output ------------------------------------------------------------------------------------------------------------
 CONFIRM_S = 0.2            # a lower demand must hold this long before the output follows it (one frame never counts)
@@ -260,6 +283,7 @@ class Profile:
   release_s: float              # a running slowdown lets go once the demand has been above it this long
   restore_delay_s: float        # ICBM's wait before raising the set speed back (SCC-L only)
   entry_s: float = ENTRY_S      # s before a bend's point its speed is reached
+  curve_a_start: float = CURVE_A_START  # m/s^2 a bend's slowdown starts at (and is braked at): later than a_start
 
 
 # Standard is SCC-L with no profile chosen and is never tuned. 2026-12-02 (the owner: "the values of relaxed should be for
@@ -278,12 +302,18 @@ class Profile:
 STANDARD_RESTORE_DELAY_S = 1.5  # ICBM's wait before raising the set speed back after an SCC-L slowdown (Standard): its
                                 # own wait without SCC-L (the old Relaxed's 1.6 s, the one value not carried over)
 PROFILES = {
-  Personality.relaxed: Profile("relaxed", (2.1, 1.65), 0.12, 4.2, 3., 20., 1.0, 2.4, 2.0),
+  Personality.relaxed: Profile("relaxed", (2.1, 1.65), 0.12, 4.2, 3., 20., 1.0, 2.4, 2.0, curve_a_start=0.5),
   Personality.standard: Profile("standard", (A_LAT_V[0], A_LAT_V[1]), A_START, MIN_DROP_KPH, LEAD_MARGIN_KPH,
                                 STOP_TARGET_KPH, RELEASE_S, STANDARD_RESTORE_DELAY_S, ENTRY_S),
-  Personality.aggressive: Profile("aggressive", (2.9, 2.1), 0.3, 5., 7., 30., 0.2, 0.8, 0.75),
+  Personality.aggressive: Profile("aggressive", (2.9, 2.1), 0.3, 5., 7., 30., 0.2, 0.8, 0.75, curve_a_start=0.62),
 }
 STANDARD = PROFILES[Personality.standard]
+
+
+@functools.lru_cache(maxsize=32)
+def curve_profile(p: Profile) -> Profile:
+  """A profile as its bends' term sees it: a slowdown started at its curve_a_start."""
+  return dataclasses.replace(p, a_start=p.curve_a_start)
 
 
 def profile_for(personality) -> Profile:
@@ -604,15 +634,18 @@ def onset_distance(pairs, threshold: float) -> float | None:
 
 
 class Town:
-  """In town or not, from the car's map (see TOWN_HOLD_S)."""
+  """In town or not, from the car's map (see TOWN_HOLD_S). sure: told by the car's map (now or within TOWN_MEMORY_M) or
+  by a speed limit, not only carried over from before."""
   def __init__(self):
     self.in_town: bool | None = None
     self.known: bool | None = None
     self.since_known = 0.   # m driven since the car's map last knew
     self.pending = 0
+    self.sure = False
 
   def update(self, street_type: int, speed_limit: float, v_ego: float) -> bool:
     self.since_known += max(v_ego, 0.) * DT_MDL
+    self.sure = True
     if street_type in (1, 2, 3):
       self.known, self.since_known = street_type == 1, 0.
       now = self.known
@@ -621,7 +654,10 @@ class Town:
     elif speed_limit > 0.:
       now = speed_limit <= (TOWN_LIMIT_KPH + 1.) * KPH
     else:
-      now = bool(self.in_town)
+      self.sure = False
+      if self.in_town is None:  # nothing known yet: out of town for now, taken at once when the car's map first tells
+        return False
+      now = self.in_town
     if self.in_town is None:
       self.in_town = now
     elif now != self.in_town:
@@ -653,6 +689,13 @@ class SmartCruiseControlLong:
     self.map_phantoms: set = set()   # map nodes the camera saw as straight this drive: not used again
     self.map_contra_frames = 0
     self.map_used = 0         # map bends in use this frame
+    self.map_off = False      # the maps' bends are not used now: in town (MAP_UNSURE_ON_KPH)
+    self.odo = 0.             # m driven
+    self.drop_hold_v = V_CRUISE_UNSET  # held after the camera ruled out a map bend being slowed for (see the
+                                       # note after MAP_UNSURE_OFF_KPH)
+    self.drop_hold_until = 0.  # odo where that bend comes into the camera's near field
+    self.drop_hold = False    # published: that hold is what SCC-L asks for now
+    self.map_fast = False     # with the town unknown: the car has been over MAP_UNSURE_ON_KPH
     self.map_bend = False     # the curve term is slowing for a map bend the camera has not yet taken over
     self.stop_frames = 0
     self.engaged_frames = 0
@@ -707,14 +750,27 @@ class SmartCruiseControlLong:
     self.hold_entry = None
     self.hold_release_frames = 0
     self.bend_hold = False
+    self.drop_hold_v = V_CRUISE_UNSET
+    self.drop_hold = False
+
+  def _map_allowed(self, inp: LongInputs) -> bool:
+    """The maps' bends are used out of town only (MAP_UNSURE_ON_KPH); with the town unknown, once the car is fast."""
+    if inp.v_ego >= MAP_UNSURE_ON_KPH * KPH:
+      self.map_fast = True
+    elif inp.v_ego < MAP_UNSURE_OFF_KPH * KPH and not self.curve.active:
+      self.map_fast = False
+    return not self.in_town if self.town.sure else self.map_fast
 
   def _map_points(self, inp: LongInputs, points, prof: Profile) -> tuple[list, list, list]:
-    """The map's bends (inp.map_pts) as curve points past the camera's near field: (dist, target, near, left, curvature,
-    t), those of them the camera has confirmed, and each bend's own speed. An unconfirmed one's target is held at the
-    speed the ACC can still finish from once the camera confirms it; one the camera sees as straight is dropped for the
-    drive."""
+    """The map's bends (inp.map_pts) as curve points past the camera's near field, (dist, target, near, left, curvature,
+    t): what the set speed follows, the same with each bend's own speed (what decides when a slowdown starts), and those
+    the camera has confirmed (alerts use only these). An unconfirmed one's target is held at the speed the ACC can still
+    finish from once the camera confirms it (which bounds what a bend that is not there costs), and starts a slowdown
+    only if that is a real drop; one the camera sees as straight is dropped for the drive. Out of town only
+    (_map_allowed)."""
     self.map_used = 0
-    if not inp.map_pts:
+    self.map_off = not self._map_allowed(inp)
+    if not inp.map_pts or self.map_off:
       self.map_contra_frames = 0
       return [], [], []
     near_t = NEAR_T_BIG if inp.big else NEAR_T
@@ -758,10 +814,13 @@ class SmartCruiseControlLong:
       d0 = min(contra)
       self.map_phantoms.update(n for dd, _, n, _, _, _ in seen if abs(dd - d0) <= MAP_ZONE_M)
       self.map_contra_frames = 0
+      if self.curve.active and self.map_bend:  # slowing for it: held, not sped back up, until the camera sees it close
+        self.drop_hold_v = min(self.drop_hold_v, self.curve.output)
+        self.drop_hold_until = self.odo + max(d0 - v * near_t, 0.)
     if len(self.map_confirmed) > MAP_MEMORY_MAX or len(self.map_phantoms) > MAP_MEMORY_MAX:
       self.map_confirmed.clear()
       self.map_phantoms.clear()
-    out, confirmed, own = [], [], []
+    out, starts, confirmed = [], [], []
     for d, kappa, node, cam_k, cam_left, margin in seen:
       if node in self.map_phantoms:
         continue
@@ -779,11 +838,12 @@ class SmartCruiseControlLong:
       target = bend_v if sure else max(bend_v, a_t + math.sqrt(a_t ** 2 + bend_v ** 2))
       # slowing aims at the near end of where the fix puts the bend; alerts at where it most likely is
       out.append((d - margin, target, False, cam_left if sure else False, kappa, d / v))
-      own.append(bend_v)
+      if sure or target < max(inp.v_ego, projected(inp, d - margin)) - prof.min_drop_kph * KPH:
+        starts.append((d - margin, bend_v, False, cam_left if sure else False, kappa, d / v))
       if sure:
         confirmed.append((d, target, False, cam_left, kappa, d / v))
     self.map_used = len(out)
-    return out, confirmed, own
+    return out, starts, confirmed
 
   def _bend_hold(self, curve_pts, inp: LongInputs, prof: Profile, lane_change: bool) -> float:
     """The cap that keeps a car following another from speeding up into or through a bend when the radar loses the
@@ -848,6 +908,7 @@ class SmartCruiseControlLong:
     return 0.
 
   def update(self, inp: LongInputs) -> None:
+    self.odo += max(inp.v_ego, 0.) * DT_MDL
     self._update_trust(inp)
     self.in_town = self.town.update(inp.street_type, inp.speed_limit, inp.v_ego)
     self.profile = prof = profile_for(inp.personality)
@@ -902,20 +963,17 @@ class SmartCruiseControlLong:
       vc = math.sqrt(a_lat_limit(inp.v_ego, prof) / kappa)
       curve_pts.append((dist, math.sqrt(a_lat_limit(vc, prof) / kappa), near, left, kappa, t))
     # the map's bends past the camera's near field, and those of them the camera has confirmed (alerts use only these)
-    map_pts, map_confirmed, map_own_v = self._map_points(inp, points, prof)
-    # aimed at: each point's speed reached the profile's entry_s before it, so the car slows before the bend, not in it
-    entry_pts = [(max(d - target * prof.entry_s, 0.), target, near, left, kappa, t)
-                 for d, target, near, left, kappa, t in curve_pts + map_pts]
-    map_entry = {round(max(d - target * prof.entry_s, 0.), 2) for d, target, *_ in map_pts}
-    # a start only on a point that really needs slowing for: a gentle bend being driven never hides a sharp one ahead.
-    # A map bend starts it only once it needs MAP_A_START_ADD more than the profile's a_start (not early: it is seen far)
-    start_pts = entry_pts
-    if map_pts and not self.curve.active:
-      n_cam = len(curve_pts)
-      start_pts = entry_pts[:n_cam] + [
-        pt for pt, mp, own_v in zip(entry_pts[n_cam:], map_pts, map_own_v, strict=True)
-        if required_decel(max(inp.v_ego, projected(inp, mp[0])), own_v, max(mp[0] - own_v * prof.entry_s, 0.), lag) >=
-        prof.a_start + MAP_A_START_ADD]
+    map_pts, map_starts, map_confirmed = self._map_points(inp, points, prof)
+
+    def entry(pts):  # aimed at: each point's speed reached the profile's entry_s before it, slowing before the bend
+      return [(max(d - target * prof.entry_s, 0.), target, near, left, kappa, t) for d, target, near, left, kappa, t in pts]
+    entry_pts = entry(curve_pts + map_pts)
+    map_entry = {round(d, 2) for d, *_ in entry(map_pts)}
+    # a start only on a point that really needs slowing for, from the speed the car will have there: a gentle bend being
+    # driven never hides a sharp one ahead. Every bend, the camera's or a map's, starts once reaching its own speed needs
+    # the profile's curve_a_start (CURVE_A_START)
+    cprof = curve_profile(prof)
+    start_pts = entry(curve_pts + map_starts)
     curve_start = binding(start_pts, inp, lag, min_drop=prof.min_drop_kph * KPH, project=True, steer=True)
     curve_demand, curve_cand = envelope(entry_pts, inp, lag)
     # where the bend is on the road (its approach is checked), not where its speed is aimed at
@@ -924,13 +982,18 @@ class SmartCruiseControlLong:
     onset_drop = 1. * KPH if (curve_start is not None and curve_start.steer and curve_start.drop < prof.min_drop_kph * KPH) \
       else prof.min_drop_kph * KPH
     curve_onset = onset_distance([(pt[0], pt[1]) for pt in curve_pts + map_pts], inp.v_ego - onset_drop)
-    v_curve = self.curve.update(curve_start, curve_onset, curve_demand, curve_cand, inp.v_ego, may_start_curve, prof)
+    v_curve = self.curve.update(curve_start, curve_onset, curve_demand, curve_cand, inp.v_ego, may_start_curve, cprof)
     binding_now = self.curve.candidate if self.curve.active else None
     self.map_bend = binding_now is not None and round(binding_now.dist, 2) in map_entry
     # bend hold: not speeding up into or through a bend; the lower of the two is the curve's demand
     v_hold = self._bend_hold(curve_pts + map_confirmed, inp, prof, lane_change)
     self.bend_hold = v_hold < v_curve
     v_curve = min(v_curve, v_hold)
+    # a map bend the camera has just ruled out: held where it was until its place is in the camera's near field
+    if self.drop_hold_v < V_CRUISE_UNSET and self.odo >= self.drop_hold_until:
+      self.drop_hold_v = V_CRUISE_UNSET
+    self.drop_hold = self.drop_hold_v < v_curve
+    v_curve = min(v_curve, self.drop_hold_v)
 
     # stop: the model plans to stop with no car ahead
     # a stop on the plan's own speeds too: shifting the plan to the measured speed never turns a stop into a slowdown
@@ -995,9 +1058,10 @@ class SmartCruiseControlLong:
     out = self._under_ceiling(outputs[reason], inp.ceiling, prof)  # ICBM takes the min with the ceiling
     binding_term = {LongReason.model: self.model, LongReason.curve: self.curve, LongReason.stop: self.stop}[reason]
     cand = binding_term.candidate if out < V_CRUISE_UNSET else None
-    if reason == LongReason.curve and self.bend_hold:
+    if reason == LongReason.curve and (self.bend_hold or self.drop_hold):
       cand = None  # a hold has no point to brake for
     self.bend_hold = self.bend_hold and reason == LongReason.curve and out < V_CRUISE_UNSET
+    self.drop_hold = self.drop_hold and reason == LongReason.curve and out < V_CRUISE_UNSET
     self.reason = reason if out < V_CRUISE_UNSET else LongReason.none
 
     # alerts: the road needs more braking than the stock ACC gives, from this frame's points only

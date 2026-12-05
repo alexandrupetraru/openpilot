@@ -160,9 +160,10 @@ class MapLoop(Loop):
   `camera_m` ahead (a crest)."""
   def __init__(self, v_kph, ceiling_kph, road: Road, map_road: Road | None = None, gps: Gps | None = None,
                camera_m: float = math.inf, use_map: bool = True, map_offset=(0., 0.), car_map: CarMap | None = None,
-               crest_both: bool = False, **kw):
+               crest_both: bool = False, street_type: int = 0, **kw):
     super().__init__(v_kph, ceiling_kph, road.k, **kw)
     self.road = road
+    self.street_type = street_type  # the car's map: 0 unknown, 1 in town, 2 out of town, 3 motorway
     self.gps = gps or Gps()
     self.camera_m = camera_m
     self.use_map = use_map
@@ -188,11 +189,11 @@ class MapLoop(Loop):
 
   def extra_inputs(self) -> dict:
     if not self.use_map and self.car_map is None:
-      return {}
+      return {"street_type": self.street_type}
     pts = self.bends.ahead(self.gps.fix(self.road, self.car.s, self.car.v), self.car.v, DT_MDL) if self.use_map else []
     if self.car_map is not None:
       pts = pts + self.car_bends.ahead(*self.car_map.route(self.road, self.car.s, self.car.time), self.car.v, DT_MDL)
-    return {"map_pts": sorted(pts, key=lambda p: p[0]), "crest_both": self.crest_both}
+    return {"map_pts": sorted(pts, key=lambda p: p[0]), "crest_both": self.crest_both, "street_type": self.street_type}
 
   def step(self, buttons=(), override=False):
     set_before = self.car.set_kph
