@@ -749,7 +749,7 @@ bend's speed, within 5 km/h, before it):
 **Results on the logs:**
 - **City (open loop, Relaxed):** map slowdowns went from 11 to 3 in 36 min. All 3 are out of town: real bends at 85
   and 112 km/h, and a sharp turn already being driven at 25 km/h.
-- **National roads and motorway at night** (route `a8`, car map): curve slowdowns 8 -> 6, 54 -> 44.5 s slowed,
+- **National roads and motorway at night** (route `a8`, car map): curve slowdowns 8 -> 6, 54 -> 46.6 s slowed,
   phantoms 1 -> 0, misses 0 -> 0, "Slow Down" 3 -> 3.
 - **The full SP planner over `ba`, `bc` and `a8`** (planner numpy speeds): no exception, nothing paused.
 
