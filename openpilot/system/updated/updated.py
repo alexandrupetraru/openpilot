@@ -41,6 +41,17 @@ class UpdateServerUnreachable(Exception):
   """The update check could not reach the remote. Nothing in the staging overlay was changed, so it is kept."""
 
 
+# what git prints when it cannot reach the remote: only then is the overlay kept. Any other failure (the overlay's own
+# git broken, say) is left to the rebuild, as before
+NETWORK_ERRORS = ("could not resolve host", "could not resolve hostname", "temporary failure in name resolution",
+                  "failed to connect", "connection timed out", "operation timed out", "connection refused",
+                  "network is unreachable", "no route to host", "connection reset")
+# s offroad before any of the work below (the overlay rebuild deletes and recreates gigabytes): on 2026-12-06 one began
+# 1 s into a 6 s ignition-off and ran on into the drive's start. A quick ignition cycle never gets past this wait; a
+# check or download asked for from the UI ends it at once
+OFFROAD_SETTLE_S = 60.
+
+
 class UserRequest:
   NONE = 0
   CHECK = 1
@@ -345,8 +356,9 @@ class Updater:
       self._has_internet = False
       # nothing has touched the overlay yet: an offline check is no reason to build it again. Failing on the next
       # ls-remote instead dropped the overlay, so a car without a connection wiped and rebuilt its 7 GB staging area
-      # at every 5 min retry (2026-12-06), and once mid-way into a quick ignition cycle's drive start
-      raise UpdateServerUnreachable(f"update server unreachable: {(e.output or '').strip()[:200]}") from e
+      # at every 5 min retry (2026-12-06)
+      if any(err in (e.output or '').lower() for err in NETWORK_ERRORS):
+        raise UpdateServerUnreachable(f"update server unreachable: {(e.output or '').strip()[:200]}") from e
 
     setup_git_options(OVERLAY_MERGED)
     output = run(["git", "ls-remote", "--heads"], OVERLAY_MERGED)
@@ -492,6 +504,8 @@ def main() -> None:
 
     # set initial state
     params.put("UpdaterState", "idle", block=True)
+
+    wait_helper.sleep(OFFROAD_SETTLE_S)
 
     # Run the update loop
     first_run = True

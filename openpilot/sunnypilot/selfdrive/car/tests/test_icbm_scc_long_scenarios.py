@@ -287,20 +287,24 @@ class TestSetPressSnap(OpenpilotTestCase):
   def run_bend(self, wait=True):
     from unittest import mock
     from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management import controller as icc
+    under = 0.  # how far the car's set speed went under SCC-L's target before the bend (km/h)
     with mock.patch.object(icc, "down_press_waits", icc.down_press_waits if wait else (lambda *a: False)):
       loop = Loop(37, 70, bend(self.START, 150., 125.), personality=2, coarse=True)
-      loop.drive(until_s=self.START + 150.)
+      while loop.car.s < self.START + 150.:
+        loop.step()
+        if loop.car.s < self.START and loop.scc.active:
+          under = max(under, round(loop.scc.output_v_target * CV.MS_TO_KPH) - loop.car.set_kph)
     entry = next(v for s, v, _ in loop.trace if s >= self.START)
-    lowest_set = min(st for s, _, st in loop.trace if s < self.START)
-    return entry, lowest_set, loop
+    return entry, under, loop
 
   def test_the_set_speed_is_never_pressed_under_scc_ls_target(self):
-    entry, lowest_set, loop = self.run_bend()
+    entry, under, loop = self.run_bend()
+    assert under <= 1., under  # rounding: the target is in tenths, the set speed in whole km/h
     assert entry >= 47., entry
-    assert lowest_set >= entry - 2., (lowest_set, entry)
     assert loop.peak_lat <= 2.2, loop.peak_lat
 
   def test_pressing_at_once_took_the_car_down_to_its_own_speed(self):
-    entry, lowest_set, _ = self.run_bend(wait=False)
+    entry, under, _ = self.run_bend(wait=False)
     waited, _, _ = self.run_bend()
+    assert under >= 5., under
     assert entry <= waited - 5., (entry, waited)

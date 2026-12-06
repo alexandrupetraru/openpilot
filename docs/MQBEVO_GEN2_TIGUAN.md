@@ -794,15 +794,16 @@ before the turn until the driver pressed the accelerator.
 **What changed:**
 1. **qcomgpsd** waits up to 30 s for its diag port, stops in at most 1.5 s, and is a `RestartingPythonProcess`.
    selfdrived does not refuse engaging for it: the GPS is not used to steer or by the stock ACC.
-2. **updated** keeps its overlay when the update server is unreachable (`UpdateServerUnreachable`), and starts only after
-   60 s offroad (`OffroadFor`), so a quick ignition cycle never starts its heavy work.
+2. **updated** keeps its overlay when git cannot reach the update server (`UpdateServerUnreachable`, network errors
+   only: any other failure still rebuilds it), and does nothing for its first 60 s offroad (`OFFROAD_SETTLE_S`), so a
+   quick ignition cycle never starts its heavy work. A check or download asked for from the UI ends that wait at once.
 3. **ICBM** (opendbc `down_press_may_undershoot`, Gen 2 only) sends no down press that may land under its target: it
    waits for the car's speed to come up to where the press lands at or over it, or for the target to go under the car's
    speed. A fast step answered with the car's speed no longer turns Fast Steps off. The closed-loop plant answers down
    presses as this car does.
 4. **SCC-L** projects the car's speed for a slowdown's start no higher than a close car ahead's (`projected(...,
-   follow_lead=True)`). Alerts and stops still project to the set speed, so a car ahead that turns off never hides a
-   warning.
+   follow_lead=True)`). The warnings ("Slow Down", the curve-ahead notice) and stops still project to the set speed
+   (`alert_start`), so a car ahead that turns off never hides one: frame for frame they are what they were before.
 
 **Results, closed loop:**
 
@@ -816,8 +817,19 @@ before the turn until the driver pressed the accelerator.
 The turn itself is entered and warned as before in every case, also when the car ahead turns off first. On the
 `000000cb` replay the 400 m start is gone; nothing else changed.
 
+**Checked after the install:** on the comma, the GPS daemon stopped and started again three times in a row (each stop
+0.18 s, each start set up); the device suites pass. Over all 16 saved drives the real SP planner, ICBM and the VW
+interface ran frame by frame with no exception, and the down-press wait never held a press over 1.5 s
+(`~/Documents/tiguan-drives/analysis/harness/replay_all.py`).
+
+**Review follow-ups (same day):** the warnings had followed the lead-capped start too (behind a close car speeding into a
+sharp bend, the curve-ahead notice or "Slow Down" could differ; 170 of 504 test cases did): fixed with `alert_start`. A
+fast step answered late, after ICBM's own 1 km/h presses had also been answered with the car's speed, turned Fast Steps
+off: accepted now. A broken overlay git is rebuilt again, as before. The updater runs as soon as the car is off again
+(a UI request in the first minute was lost); its own first wait is what keeps a quick ignition cycle light.
+
 **Tests:** `test_qcomgpsd_start_stop`, `test_updated_offline`, `TestIcbmSetPressSnap` (ICBM and opendbc),
-`TestSetPressSnap`, `TestFollowingIntoATurn`, `TestProjectedBehindALead`.
+`TestSetPressSnap`, `TestFollowingIntoATurn`, `TestProjectedBehindALead` (the warnings, frame by frame).
 
 ## The car's own Lane Assist overrides openpilot (2026-11-23)
 

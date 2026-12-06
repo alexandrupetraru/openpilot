@@ -781,10 +781,11 @@ class SmartCruiseControlLong:
       self.map_fast = False
     return not self.in_town if self.town.sure else self.map_fast
 
-  def _map_points(self, inp: LongInputs, points, prof: Profile) -> tuple[list, list, list]:
+  def _map_points(self, inp: LongInputs, points, prof: Profile) -> tuple[list, list, list, list]:
     """The map's bends (inp.map_pts) as curve points past the camera's near field, (dist, target, near, left, curvature,
-    t): what the set speed follows, the same with each bend's own speed (what decides when a slowdown starts), and those
-    the camera has confirmed (alerts use only these). An unconfirmed one's target is held at the speed the ACC can still
+    t): what the set speed follows, the same with each bend's own speed (what decides when a slowdown starts; then those
+    that may start whatever a car ahead holds the car to, for the warnings), and those the camera has confirmed (alerts
+    use only these). An unconfirmed one's target is held at the speed the ACC can still
     finish from once the camera confirms it (which bounds what a bend that is not there costs), and starts a slowdown
     only if that is a real drop; one the camera sees as straight is dropped for the drive. Out of town only
     (_map_allowed)."""
@@ -792,7 +793,7 @@ class SmartCruiseControlLong:
     self.map_off = not self._map_allowed(inp)
     if not inp.map_pts or self.map_off:
       self.map_contra_frames = 0
-      return [], [], []
+      return [], [], [], []
     near_t = NEAR_T_BIG if inp.big else NEAR_T
     v = max(inp.v_ego, 1.)
     reach = points[-1][0] if points else 0.
@@ -840,7 +841,7 @@ class SmartCruiseControlLong:
     if len(self.map_confirmed) > MAP_MEMORY_MAX or len(self.map_phantoms) > MAP_MEMORY_MAX:
       self.map_confirmed.clear()
       self.map_phantoms.clear()
-    out, starts, confirmed = [], [], []
+    out, starts, starts_alert, confirmed = [], [], [], []
     for d, kappa, node, cam_k, cam_left, margin in seen:
       if node in self.map_phantoms:
         continue
@@ -858,12 +859,15 @@ class SmartCruiseControlLong:
       target = bend_v if sure else max(bend_v, a_t + math.sqrt(a_t ** 2 + bend_v ** 2))
       # slowing aims at the near end of where the fix puts the bend; alerts at where it most likely is
       out.append((d - margin, target, False, cam_left if sure else False, kappa, d / v))
+      start = (d - margin, bend_v, False, cam_left if sure else False, kappa, d / v)
       if sure or target < max(inp.v_ego, projected(inp, d - margin, follow_lead=True)) - prof.min_drop_kph * KPH:
-        starts.append((d - margin, bend_v, False, cam_left if sure else False, kappa, d / v))
+        starts.append(start)
+      if sure or target < max(inp.v_ego, projected(inp, d - margin)) - prof.min_drop_kph * KPH:
+        starts_alert.append(start)
       if sure:
         confirmed.append((d, target, False, cam_left, kappa, d / v))
     self.map_used = len(out)
-    return out, starts, confirmed
+    return out, starts, starts_alert, confirmed
 
   def _bend_hold(self, curve_pts, inp: LongInputs, prof: Profile, lane_change: bool) -> float:
     """The cap that keeps a car following another from speeding up into or through a bend when the radar loses the
@@ -983,7 +987,7 @@ class SmartCruiseControlLong:
       vc = math.sqrt(a_lat_limit(inp.v_ego, prof) / kappa)
       curve_pts.append((dist, math.sqrt(a_lat_limit(vc, prof) / kappa), near, left, kappa, t))
     # the map's bends past the camera's near field, and those of them the camera has confirmed (alerts use only these)
-    map_pts, map_starts, map_confirmed = self._map_points(inp, points, prof)
+    map_pts, map_starts, map_starts_alert, map_confirmed = self._map_points(inp, points, prof)
 
     def entry(pts):  # aimed at: each point's speed reached the profile's entry_s before it, slowing before the bend
       return [(max(d - target * prof.entry_s, 0.), target, near, left, kappa, t) for d, target, near, left, kappa, t in pts]
@@ -995,6 +999,10 @@ class SmartCruiseControlLong:
     cprof = curve_profile(prof)
     start_pts = entry(curve_pts + map_starts)
     curve_start = binding(start_pts, inp, lag, min_drop=prof.min_drop_kph * KPH, project=True, steer=True, follow_lead=True)
+    # the warnings below judge a bend as one that may start on the speed the car heads for, a car close ahead or not (it
+    # may turn off): the start projected past it, exactly as before follow_lead
+    alert_start = binding(entry(curve_pts + map_starts_alert), inp, lag, min_drop=prof.min_drop_kph * KPH, project=True,
+                          steer=True)
     curve_demand, curve_cand = envelope(entry_pts, inp, lag)
     # where the bend is on the road (its approach is checked), not where its speed is aimed at
     # (a bend slowed for only for the steering, by less than the profile's smallest drop, is watched from where its speed
@@ -1122,7 +1130,7 @@ class SmartCruiseControlLong:
     speeding_up = inp.a_ego > HEADING_ACCEL
     heading = inp.cluster if speeding_up and 0. < inp.cluster < V_CRUISE_UNSET and inp.cluster > inp.v_ego else None
     lowering_to = out if out < V_CRUISE_UNSET else (
-      curve_demand if may_start_curve and curve_start is not None and curve_demand < V_CRUISE_UNSET else None)
+      curve_demand if may_start_curve and alert_start is not None and curve_demand < V_CRUISE_UNSET else None)
     if heading is not None and lowering_to is not None:
       # the presses bring the set speed down while the car still speeds up: it peaks, then the ACC brakes from there.
       # 10 km/h steps only once a slowdown has held COARSE_MIN_EVENT_S (1 km/h ones until then)
@@ -1152,8 +1160,8 @@ class SmartCruiseControlLong:
     else:
       self.slow_down_hold = max(0, self.slow_down_hold - 1)
     self.slow_down = self.slow_down_hold > 0
-    self.curve_ahead = (curve_start is not None and self.engaged_frames <= frames(CURVE_AHEAD_WINDOW_S) and
-                        inp.cluster - curve_start.target >= CURVE_AHEAD_KPH * KPH)
+    self.curve_ahead = (alert_start is not None and self.engaged_frames <= frames(CURVE_AHEAD_WINDOW_S) and
+                        inp.cluster - alert_start.target >= CURVE_AHEAD_KPH * KPH)
 
     self._publish(inp, cand, LongState.lowering if out < V_CRUISE_UNSET else LongState.enabled, lane_change, out, reason)
 

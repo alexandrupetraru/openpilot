@@ -713,13 +713,41 @@ class TestProjectedBehindALead(OpenpilotTestCase):
       inp = self.inp(**kw)
       assert lc.projected(inp, 400., follow_lead=True) == lc.projected(inp, 400.)
 
-  def test_the_alerts_and_stops_still_project_to_the_set_speed(self):
-    import inspect
-    src = inspect.getsource(lc.SmartCruiseControlLong.update)
-    alert = next(ln for ln in src.splitlines() if "curve_alert = binding(" in ln)
-    assert "follow_lead" not in alert
-    assert "projected(inp, stop_pt)" in src
+  def test_the_warnings_are_exactly_as_without_it(self):
+    # review finding: the start candidate also chose the arrival model of the too-tight "Slow Down" and the curve-ahead
+    # notice, so behind a close car they could differ (170 of these 504 cases did). Frame by frame, over camera and map
+    # bends, every profile, the warnings must be what projecting to the set speed gives
+    projected = lc.projected
 
+    def warnings(follow, v_kph, radius, bend_at, lead_v_kph, pers, map_bend=False):
+      lc.projected = projected if follow else (lambda inp, dist, follow_lead=False: projected(inp, dist))
+      try:
+        d = Drive(v_kph, ceiling_kph=70, personality=pers, a_ego=0.6, lead=True, lead_d=16., lead_v=lead_v_kph * KPH,
+                  street_type=2)
+        seen = []
+        for _ in range(frames(3.)):
+          left = bend_at - d.s
+          over = {'map_pts': [(left - 10., 1. / radius, ('car', 1, 0), 10.)]} if map_bend and left > 10. else {}
+          d.run(1, curvature=bend(bend_at, 40., radius), **over)
+          seen.append((d.c.slow_down, d.c.curve_ahead))
+        return seen
+      finally:
+        lc.projected = projected
+
+    cases = 0
+    for v_kph in (30, 40, 55):
+      for radius in (25, 35, 53, 75):
+        for bend_at in (20., 45.):
+          for lead_v in (v_kph - 5, v_kph):
+            for pers in (0, 1, 2):
+              args = (v_kph, radius, bend_at, lead_v, pers, radius == 53)
+              assert warnings(True, *args) == warnings(False, *args), args
+              cases += 1
+    assert cases == 144
+
+  def test_stops_still_project_to_the_set_speed(self):
+    import inspect
+    assert "projected(inp, stop_pt)" in inspect.getsource(lc.SmartCruiseControlLong.update)
 
 def pytest_approx(x, tol=1e-6):
   class _A:
