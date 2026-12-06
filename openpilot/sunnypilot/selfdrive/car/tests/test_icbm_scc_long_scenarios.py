@@ -233,3 +233,46 @@ class TestSccLongClosedLoop(OpenpilotTestCase):
       # faster than Standard, nor Standard than Aggressive
       assert lows[0] <= lows[1] <= lows[2], (big, lows)
 
+
+
+class TestLateBends(OpenpilotTestCase):
+  """A bend the camera first sees ahead too late for the ACC's gentle braking (long_controller.LATE_A) gets its 10 km/h
+  steps at once instead of after COARSE_MIN_EVENT_S: the ACC brakes at its cap sooner. A bend seen in time is
+  untouched."""
+
+  @staticmethod
+  def run_bend(v_kph, radius, personality, late=True):
+    from unittest import mock
+    from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import long_controller as lc
+    with mock.patch.object(lc, 'LATE_A', lc.LATE_A if late else float('inf')):
+      loop = Loop(v_kph, v_kph, bend(450., 120., radius), coarse=True, personality=personality).drive(until_s=450.)
+    entry = next(v for s, v, _ in loop.trace if s >= 450.)
+    return entry, loop.peak_lat, loop.car.presses, loop.car.coarse_presses
+
+  def test_a_late_bend_is_entered_slower_on_every_profile(self):
+    for personality in (2, 1, 0):
+      for v_kph, radius in ((80, 60), (90, 120)):
+        entry, _, _, coarse = self.run_bend(v_kph, radius, personality)
+        entry_before, _, _, _ = self.run_bend(v_kph, radius, personality, late=False)
+        assert coarse > 0, (personality, v_kph, radius)
+        assert entry <= entry_before - 2., (personality, v_kph, radius, entry, entry_before)
+
+  def test_a_misread_fixed_far_ahead_costs_little(self):
+    # the price of steps at once: the camera reads a sharp bend on one spot 200 m ahead for 1 s at 130 km/h, then
+    # straight. Measured 120.8 km/h lowest and a set speed of 96 (rule off: 125.4 and 123); a close glitch is in
+    # test_scc_long_review_regressions
+    class FarMisread(Loop):
+      def plan(self):
+        p = super().plan()
+        if 20. <= self.car.time < 21.:
+          s0 = self.s0 = getattr(self, 's0', self.car.s + 200.)
+          p["rate_z"] = [v / 150. if s0 <= self.car.s + x < s0 + 120. else 0. for v, x in zip(p["v"], p["x"], strict=True)]
+        return p
+    loop = FarMisread(130, 130, coarse=True).drive(40.)
+    assert min(v for _, v, _ in loop.trace) >= 118., min(v for _, v, _ in loop.trace)
+    assert min(st for _, _, st in loop.trace) >= 90
+    assert loop.car.set_kph == 130  # back up within the 20 s after it
+
+  def test_a_bend_seen_in_time_is_untouched(self):
+    for v_kph, radius in ((50, 30), (60, 40), (70, 60)):
+      assert self.run_bend(v_kph, radius, 2) == self.run_bend(v_kph, radius, 2, late=False), (v_kph, radius)

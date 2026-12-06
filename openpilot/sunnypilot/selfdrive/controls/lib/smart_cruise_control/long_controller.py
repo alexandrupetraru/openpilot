@@ -254,6 +254,17 @@ CURVE_AHEAD_WINDOW_S = 3.
 VETO_MARGIN = 10.          # m past the vetoed point before the driver's veto lifts
 EVENT_JUMP_M = 30.         # the binding point jumping this far ahead of where it was is the next bend: a new event
 COARSE_MIN_EVENT_S = 1.0   # 10 km/h steps only once a slowdown has held this long (a short glitch never gets one)
+# ...except for a late bend (2026-12-06, the owner: "late bends in SCC-L"): one of the camera's, or a map bend it has
+# confirmed, that already needs the ACC's hardest braking (this, m/s^2, from the car's speed now), and whose event
+# started on a bend seen ahead and approached. Its set speed is asked for far under the car's (acc_gap), and 1 km/h
+# presses for that first second open the gap 1-2 s later than a 10 km/h step does: in closed loop (camera alone, the
+# fitted ACC) bends first seen too late entered 2-3.6 km/h slower on every profile, 0.1-0.5 m/s^2 less in the bend,
+# for 0.2-1.3 s more; bends seen in time were untouched. The gain is the event's first press being a step: any wait
+# (0.3 s) loses it. Only a bend seen ahead: a camera glitch close by starts as a slowdown beginning now, and with
+# steps at once a 0.5-1.5 s one at 130 km/h took the set speed to 66-106 (test_scc_long_review_regressions), now as
+# before. The price: a misread that stays on one spot far ahead for 0.5-1.5 s at 130 km/h costs 4-6 km/h more
+# (lowest speed 120-122 instead of 124-127, set speed 94-116 instead of 121-125, back up after it)
+LATE_A = ACC_DECEL_CAP
 OPEN_DECEL = 0.3           # m/s^2 the plan still slows at its last point: a slowdown whose end is not in view
 TOO_TIGHT_MARGIN = 0.8     # m/s^2 over the profile's limit, at the lowest speed the ACC reaches: the driver must brake
 A_TARGET_MIN = -3.5        # m/s^2: what is published as aTarget stays in the planner's range
@@ -553,6 +564,7 @@ class Term:
     self.release_count = 0
     self.v_start = 0.
     self.active_frames = 0
+    self.started_ahead = False  # the event started on a slowdown seen ahead and approached, not one beginning now
 
   def _approaching(self, onset: float, v_ego: float) -> bool:
     """A slowdown ahead begins at a place on the road, which the car drives toward. A phantom jumps away, or keeps the
@@ -589,6 +601,7 @@ class Term:
       if not startable or self.count < needed:
         return V_CRUISE_UNSET
       self.active = True
+      self.started_ahead = not now
       self.v_start = v_ego
       self.recent = []
       self.release_count = 0
@@ -697,6 +710,7 @@ class SmartCruiseControlLong:
     self.drop_hold = False    # published: that hold is what SCC-L asks for now
     self.map_fast = False     # with the town unknown: the car has been over MAP_UNSURE_ON_KPH
     self.map_bend = False     # the curve term is slowing for a map bend the camera has not yet taken over
+    self.curve_late = False   # the curve term is slowing for a late bend (LATE_A)
     self.stop_frames = 0
     self.engaged_frames = 0
     self.veto_remaining = 0.   # m still to drive past a point the driver overrode
@@ -752,6 +766,7 @@ class SmartCruiseControlLong:
     self.bend_hold = False
     self.drop_hold_v = V_CRUISE_UNSET
     self.drop_hold = False
+    self.curve_late = False
 
   def _map_allowed(self, inp: LongInputs) -> bool:
     """The maps' bends are used out of town only (MAP_UNSURE_ON_KPH); with the town unknown, once the car is fast."""
@@ -983,6 +998,9 @@ class SmartCruiseControlLong:
       else prof.min_drop_kph * KPH
     curve_onset = onset_distance([(pt[0], pt[1]) for pt in curve_pts + map_pts], inp.v_ego - onset_drop)
     v_curve = self.curve.update(curve_start, curve_onset, curve_demand, curve_cand, inp.v_ego, may_start_curve, cprof)
+    late_keys = {round(d, 2) for d, *_ in entry(curve_pts + map_confirmed)}
+    self.curve_late = bool(self.curve.active and curve_cand is not None and curve_cand.a_req >= LATE_A and
+                           round(curve_cand.dist, 2) in late_keys)
     binding_now = self.curve.candidate if self.curve.active else None
     self.map_bend = binding_now is not None and round(binding_now.dist, 2) in map_entry
     # bend hold: not speeding up into or through a bend; the lower of the two is the curve's demand
@@ -1213,10 +1231,11 @@ class SmartCruiseControlLong:
       self.stop_ahead = self.slow_down = self.curve_ahead = False
       self.lead_floor = 0.
       self.suppressed = lane_change
-    # 10 km/h steps only for a slowdown that has held and is still seen on this frame's plan (a short glitch, or a
-    # slowdown being held after its point went, never gets one), and for raising back up
-    self.coarse_steps = inp.coarse_steps and (not self.active or (self.event_frames >= frames(COARSE_MIN_EVENT_S) and
-                                                                  cand is not None))
+    # 10 km/h steps only for a slowdown that has held, or a late bend (LATE_A), and is still seen on this frame's plan (a
+    # short glitch, or a slowdown being held after its point went, never gets one), and for raising back up
+    held = self.event_frames >= frames(COARSE_MIN_EVENT_S) or \
+      (self.curve_late and self.curve.started_ahead and reason == LongReason.curve)
+    self.coarse_steps = inp.coarse_steps and (not self.active or (held and cand is not None))
     # whole km/h, floored at the ACC's lowest set speed
     self.output_v_target = max(math.floor(out / KPH + 1e-6) * KPH, MIN_V) if self.active else V_CRUISE_UNSET
     self.required_decel = min(cand.a_req, REQUIRED_DECEL_MAX) if cand is not None else 0.

@@ -519,6 +519,60 @@ class TestSccLongLandingAndProjection(OpenpilotTestCase):
 
 
 
+class TestLateBends(OpenpilotTestCase):
+  """A late bend (LATE_A: the camera's, or a map bend it confirmed, already needing the ACC's hardest braking, seen
+  ahead and approached) gets 10 km/h steps from the event's first frame; any other slowdown only after
+  COARSE_MIN_EVENT_S."""
+
+  def first_second(self, d, **over):
+    """Runs until the curve term starts, then its first COARSE_MIN_EVENT_S: (curve_late, coarse_steps) per frame."""
+    for _ in range(frames(15.)):
+      d.run(1, **over)
+      if d.c.active:
+        break
+    assert d.c.active and d.c.reason == LongReason.curve
+    seen = [(d.c.curve_late, d.c.coarse_steps)]
+    for _ in range(frames(lc.COARSE_MIN_EVENT_S) - 2):
+      d.run(1, **over)
+      seen.append((d.c.curve_late, d.c.coarse_steps))
+    return seen
+
+  def test_a_late_camera_bend_steps_at_once(self):
+    for p in PERSONALITIES:
+      d = Drive(80, coarse_steps=True, personality=p)
+      seen = self.first_second(d, curvature=bend(190., 120., 60.))
+      assert seen[0] == (True, True) and d.c.curve.started_ahead, (p, seen[:3])
+      # with fast steps off nothing changes
+      d = Drive(80, personality=p)
+      assert not any(c for _, c in self.first_second(d, curvature=bend(190., 120., 60.))), p
+
+  def test_a_late_bend_beginning_now_waits_the_second(self):
+    # one that appears already close (a slowdown beginning now, as a camera glitch close by does) is not one seen ahead
+    for p in PERSONALITIES:
+      d = Drive(80, coarse_steps=True, personality=p)
+      seen = self.first_second(d, curvature=bend(15., 200., 60.))
+      assert seen[0][0] and not d.c.curve.started_ahead, p
+      assert not any(coarse for _, coarse in seen), (p, seen)
+
+  def test_a_bend_seen_in_time_waits_the_second(self):
+    for p in PERSONALITIES:
+      d = Drive(60, coarse_steps=True, personality=p)
+      seen = self.first_second(d, curvature=bend(300., 120., 100.))
+      assert not any(late or coarse for late, coarse in seen), (p, seen)
+
+  def test_an_unconfirmed_map_bend_is_never_late(self):
+    # out of town, a map corner 200 m ahead that already needs more than the ACC gives, the camera seeing a straight
+    # road: its slowdown stays partial and gets no step before the second
+    d = Drive(80, coarse_steps=True, street_type=2)
+    seen = []
+    for _ in range(frames(2.)):
+      d.run(1, map_pts=map_corner(max(200. - d.s, 1.), 20.))
+      if d.c.active and d.c.event_frames < frames(lc.COARSE_MIN_EVENT_S):
+        assert d.c.map_bend
+        seen.append((d.c.curve_late, d.c.coarse_steps))
+    assert seen and not any(late or coarse for late, coarse in seen), seen
+
+
 def map_corner(at_m, radius):
   """The maps' points for a sharp corner at_m ahead (mapd's: (distance, curvature, node, margin))."""
   return [(at_m + 5. * i, 1. / radius, (46.77 + i * 1e-5, 23.6), 5.) for i in range(6)]
