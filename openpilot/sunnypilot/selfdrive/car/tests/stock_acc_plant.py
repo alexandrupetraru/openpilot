@@ -21,7 +21,7 @@ from openpilot.cereal import custom
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_CTRL
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import long_controller as lc
-from opendbc.sunnypilot.car.volkswagen.icbm import coarse_step_lands
+from opendbc.sunnypilot.car.volkswagen.icbm import coarse_step_lands, set_press_landing_kph
 
 SendButtonState = custom.IntelligentCruiseButtonManagement.SendButtonState
 
@@ -42,6 +42,10 @@ class AccPlantParams:
   time_gap: float = 1.8                # s, the ACC's following distance
   s0: float = 4.
   min_set: int = 20
+  # a down press with the set speed this far over the car's speed takes the car's speed (icbm.set_press_landing_kph)
+  # instead of a step: the owner's Gen 2 from 4.5 km/h (mixed with -1 up to 7.5; this plant always snaps from 4.5, the
+  # harder case for ICBM). None: every press is a step
+  set_snap_gap_kph: float | None = 4.5
 
 
 class StockAccPlant:
@@ -54,7 +58,7 @@ class StockAccPlant:
     self.set_kph = int(set_kph)
     self.frame = 0
     self.last_press = -PRESS_FRAMES
-    self.presses = self.coarse_presses = 0
+    self.presses = self.coarse_presses = self.snaps = 0
     self.lead = lead
     self.cmd = deque([0.] * max(1, int(self.p.lag / DT_CTRL)))
 
@@ -72,7 +76,12 @@ class StockAccPlant:
     up = button in (SendButtonState.increase, SendButtonState.increaseCoarse)
     coarse = button in (SendButtonState.increaseCoarse, SendButtonState.decreaseCoarse) and \
       coarse_step_lands(self.set_kph, int(round(target_kph)), up, self.p.min_set)
-    if coarse:
+    snap = round(set_press_landing_kph(self.v_kph))
+    if not up and self.p.set_snap_gap_kph is not None and self.set_kph - self.v_kph >= self.p.set_snap_gap_kph and \
+       snap < self.set_kph:
+      self.set_kph = snap
+      self.snaps += 1
+    elif coarse:
       self.set_kph = (self.set_kph // 10 + 1) * 10 if up else ((self.set_kph - 1) // 10) * 10
       self.coarse_presses += 1
     else:

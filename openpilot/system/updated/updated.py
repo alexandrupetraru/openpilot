@@ -37,6 +37,10 @@ HOURS_NO_CONNECTIVITY_PROMPT = 23
 ROUTES_NO_CONNECTIVITY_PROMPT = 80
 
 
+class UpdateServerUnreachable(Exception):
+  """The update check could not reach the remote. Nothing in the staging overlay was changed, so it is kept."""
+
+
 class UserRequest:
   NONE = 0
   CHECK = 1
@@ -337,8 +341,12 @@ class Updater:
     try:
       run(["git", "ls-remote", "origin", "HEAD"], OVERLAY_MERGED)
       self._has_internet = True
-    except subprocess.CalledProcessError:
+    except subprocess.CalledProcessError as e:
       self._has_internet = False
+      # nothing has touched the overlay yet: an offline check is no reason to build it again. Failing on the next
+      # ls-remote instead dropped the overlay, so a car without a connection wiped and rebuilt its 7 GB staging area
+      # at every 5 min retry (2026-12-06), and once mid-way into a quick ignition cycle's drive start
+      raise UpdateServerUnreachable(f"update server unreachable: {(e.output or '').strip()[:200]}") from e
 
     setup_git_options(OVERLAY_MERGED)
     output = run(["git", "ls-remote", "--heads"], OVERLAY_MERGED)
@@ -522,6 +530,9 @@ def main() -> None:
           updater.fetch_update(force=(wait_helper.user_request == UserRequest.FORCE_FETCH))
           write_time_to_param(params, "UpdaterLastFetchTime")
         update_failed_count = 0
+      except UpdateServerUnreachable as e:
+        cloudlog.info(str(e))
+        exception = str(e)  # the overlay stays: OVERLAY_INIT is kept
       except subprocess.CalledProcessError as e:
         cloudlog.event(
           "update process failed",

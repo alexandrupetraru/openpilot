@@ -189,3 +189,39 @@ class TestIcbmMinimumSetSpeed(OpenpilotTestCase):
 
   def test_other_brands_untouched(self):
     assert get_minimum_set_speed(True, car.CarParams(brand="hyundai", flags=int(VolkswagenFlags.MQB_EVO_GEN2))) == 30
+
+
+class TestIcbmSetPressSnap(OpenpilotTestCase):
+  """Gen 2's ACC answers a down press far over the car's speed with the car's speed (icbm.set_press_landing_kph): on
+  2026-12-06 70 -> 45 at 43 km/h when SCC-L wanted 57, 70 -> 32 at 30 when a bend hold wanted 43, and the car then could
+  not follow a car ahead pulling away. ICBM presses only where that lands at or over the target."""
+
+  def setup_method(self):
+    self.CP = car.CarParams(brand="volkswagen", pcmCruise=True, flags=int(VolkswagenFlags.MQB_EVO_GEN2))
+    self.CP_SP = custom.CarParamsSP(pcmCruiseSpeed=False)
+
+  def _run(self, icbm, lp_sp, v_ego_kph, cluster_kph, n=FIRST_PRESS_FRAMES):
+    for _ in range(n):
+      icbm.run(_cs(70, (), v_ego_kph, cluster_kph), _cc(), lp_sp, is_metric=True)
+    return icbm
+
+  def test_a_target_over_the_cars_speed_waits_for_it(self):
+    icbm = self._run(IntelligentCruiseButtonManagement(self.CP, self.CP_SP, params=_Params(True)), _lp_sp(vision_kph=57), 43, 70)
+    assert icbm.v_target == 57 and icbm.state == State.decreasing and icbm.cruise_button == SendButtonState.none
+    # the car's speed comes up to where a press lands at or over 57: pressed
+    icbm = self._run(icbm, _lp_sp(vision_kph=57), 55, 70, n=1)
+    assert icbm.cruise_button == SendButtonState.decrease
+
+  def test_a_slowdown_under_the_cars_speed_presses_at_once(self):
+    icbm = self._run(IntelligentCruiseButtonManagement(self.CP, self.CP_SP, params=_Params(True)), _lp_sp(vision_kph=45), 60, 70)
+    assert icbm.cruise_button == SendButtonState.decrease
+
+  def test_near_the_cars_speed_a_press_is_a_step_as_before(self):
+    icbm = self._run(IntelligentCruiseButtonManagement(self.CP, self.CP_SP, params=_Params(True)), _lp_sp(vision_kph=51), 49, 52)
+    assert icbm.cruise_button == SendButtonState.decrease
+
+  def test_other_cars_press_as_before(self):
+    for CP in (car.CarParams(brand="volkswagen", pcmCruise=True), car.CarParams(brand="hyundai", pcmCruise=True,
+                                                                                   flags=int(VolkswagenFlags.MQB_EVO_GEN2))):
+      icbm = self._run(IntelligentCruiseButtonManagement(CP, self.CP_SP, params=_Params(True)), _lp_sp(vision_kph=57), 43, 70)
+      assert icbm.cruise_button == SendButtonState.decrease, CP.brand

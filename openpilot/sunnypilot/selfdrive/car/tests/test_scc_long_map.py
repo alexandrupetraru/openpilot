@@ -29,6 +29,7 @@ What the maps cannot fix is pinned too, so a change that makes it worse shows: a
 80 m) is still late, though far less than without the map; a map bend that is not there (a wrong match) costs a
 bounded slowdown before the camera rules it out, once; the car's route reaching only 500 m at motorway speed is late.
 """
+import math
 from functools import cache
 
 import numpy as np
@@ -396,3 +397,63 @@ class TestMapsNotInTown(OpenpilotTestCase):
         self.assertLessEqual(res["peak"], 2.4, show(res))
         if res["peak"] > PEAK_MAX:
           self.assertGreaterEqual(res["warn"], 5., show(res))
+
+
+def lead_on_road(turn_at: float, v0_kph: float = 33., v_kph: float = 45., v_turn_kph: float = 18., gap0: float = 20.,
+                 accel: float = 0.5, turns_off_at: float | None = None):
+  """A car ahead pulling away from v0 to v, then slowing for the turn at turn_at like a driver (or leaving the road at
+  turns_off_at): a function of (time, own distance) -> (distance to it, its speed), as Loop's lead."""
+  st = {'s': gap0, 't': 0., 'v': v0_kph / 3.6}
+
+  def lead(t, own_s):
+    dt = t - st['t']
+    st['t'] = t
+    if turns_off_at is not None and st['s'] >= turns_off_at:
+      return None
+    d_turn = turn_at - st['s']
+    cap = v_kph / 3.6
+    if d_turn > 0:
+      cap = min(cap, math.sqrt((v_turn_kph / 3.6) ** 2 + 2 * 1.2 * d_turn))
+    elif d_turn > -25:
+      cap = v_turn_kph / 3.6
+    st['v'] = max(cap, st['v'] - 2.5 * dt) if st['v'] > cap else min(cap, st['v'] + accel * dt)
+    st['s'] += st['v'] * dt
+    return st['s'] - own_s, st['v']
+  return lead
+
+
+class TestFollowingIntoATurn(OpenpilotTestCase):
+  """2026-12-06, 1565 s: following a car pulling away at 45 km/h with the set speed at 70, a turn 400 m ahead on both
+  maps. Projected to 70 (the car speeding up), SCC-L started there, and the car crawled at 29 km/h 250 m before the turn
+  until the driver pressed the accelerator. A car close ahead now holds the projection to its speed when a slowdown
+  starts; alerts still project to the set speed (a car ahead may turn off)."""
+  BEFORE = 450.
+
+  def drive(self, pers, old=False, turns_off_at=None):
+    projected = lc.projected
+    if old:
+      lc.projected = lambda inp, dist, follow_lead=False: projected(inp, dist)
+    try:
+      road = Road([(self.BEFORE, None, 0), (25., 12., 1), (300., None, 0)])
+      loop = MapLoop(33, 70, road, lead=lead_on_road(self.BEFORE, turns_off_at=turns_off_at), personality=pers,
+                     coarse=True, street_type=2)
+      run_to_end(loop, road)
+      return bend_result(loop, road, self.BEFORE, self.BEFORE + 25.)
+    finally:
+      lc.projected = projected
+
+  def test_the_slowdown_starts_for_the_turn_not_for_the_set_speed(self):
+    for pers in (RELAXED, STANDARD):
+      new, old = self.drive(pers), self.drive(pers, old=True)
+      assert old["lowered_m"] > 350., show(old)  # the scenario: as on the car
+      assert new["lowered_m"] < 200., show(new)
+      assert new["crawl_s"] < old["crawl_s"], (show(new), show(old))
+      # the turn itself is taken as before, warned as before
+      assert abs(new["v_in"] - old["v_in"]) <= 1. and new["peak"] <= old["peak"] + 0.05, (show(new), show(old))
+      assert new["warn"] is not None and new["warn"] >= 5., show(new)
+
+  def test_a_car_ahead_that_turns_off_first_changes_nothing_at_the_turn(self):
+    for pers in (RELAXED, STANDARD):
+      new, old = self.drive(pers, turns_off_at=300.), self.drive(pers, old=True, turns_off_at=300.)
+      assert abs(new["v_in"] - old["v_in"]) <= 1. and new["peak"] <= old["peak"] + 0.05, (show(new), show(old))
+      assert new["warn"] is not None and new["warn"] >= 5., show(new)

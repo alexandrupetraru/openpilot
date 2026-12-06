@@ -8,9 +8,11 @@ SCC-L in bends, from the owner's night drive of 2026-11-30 (Relaxed):
 Closed loop with the fitted stock-ACC plant and ICBM where it matters.
 """
 import dataclasses
+from unittest import mock
 
 from openpilot.cereal import custom
 from openpilot.common.test import OpenpilotTestCase
+from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management import controller as icbm_controller
 from openpilot.sunnypilot.selfdrive.car.tests.test_icbm_scc_long_scenarios import Loop
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import long_controller as lc
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.long_controller import KPH, LongInputs, LongReason, read_plan
@@ -106,15 +108,26 @@ class TestBendHold(OpenpilotTestCase):
     loop.drive(until_s=270.)
     held = max_speed_between(loop, 130., 270.)
     assert held <= 55., held
-    # the same without the hold goes for the bend's own speed and beyond 55
-    old = lc.HOLD_T
-    lc.HOLD_T = -1.
-    try:
-      loop = Loop(50, 70, self.BEND, lead=follow(50, GAP_50, lost_at_s=130.))
-      loop.drive(until_s=270.)
-      assert max_speed_between(loop, 130., 270.) > held + 3.
-    finally:
-      lc.HOLD_T = old
+
+  def test_the_hold_is_what_does_it_on_a_car_that_steps(self):
+    # on an ACC that answers every press with a 1 km/h step (not this Gen 2's down press taking the car's speed, and
+    # ICBM not waiting for that), the hold is what keeps the car from the set speed: without it the car goes for the
+    # bend's own speed and beyond 55. (On this car the press to the car's speed mostly does that by itself.)
+    def drive(hold: bool) -> float:
+      old = lc.HOLD_T
+      lc.HOLD_T = lc.HOLD_T if hold else -1.
+      try:
+        with mock.patch.object(icbm_controller, "down_press_waits", lambda *a: False):
+          loop = Loop(50, 70, self.BEND, lead=follow(50, GAP_50, lost_at_s=130.))
+          loop.car.p = dataclasses.replace(loop.car.p, set_snap_gap_kph=None)
+          loop.drive(until_s=270.)
+          assert loop.car.snaps == 0
+      finally:
+        lc.HOLD_T = old
+      return max_speed_between(loop, 130., 270.)
+    held = drive(True)
+    assert held <= 55., held
+    assert drive(False) > held + 3.
 
   def test_released_after_the_bend(self):
     loop = Loop(50, 70, self.BEND, lead=follow(50, GAP_50, lost_at_s=130.))

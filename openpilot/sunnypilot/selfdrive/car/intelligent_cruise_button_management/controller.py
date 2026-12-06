@@ -9,7 +9,7 @@ from opendbc.car.structs import car
 from opendbc.car import structs, apply_hysteresis
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_CTRL
-from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.helpers import get_minimum_set_speed
+from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.helpers import down_press_waits, get_minimum_set_speed
 from openpilot.common.params import Params
 from openpilot.sunnypilot.selfdrive.car.cruise_ext import CRUISE_BUTTON_TIMER, update_manual_button_timers, CAR_SYNC_FRAMES, V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.long_controller import profile_for
@@ -84,6 +84,7 @@ class IntelligentCruiseButtonManagement:
     self.plan_fresh = True
     self.restore_delay_frames = RESTORE_DELAY_FRAMES  # SCC-L: the Driving Personality's
     self.overriding = False
+    self.down_wait = False
     self.read_params()
 
     self.v_target = 0
@@ -163,6 +164,8 @@ class IntelligentCruiseButtonManagement:
     self.v_cruise_min = get_minimum_set_speed(self.is_metric, self.CP)
     self.update_restore_timer()
     self.v_cruise_cluster = round(CS.cruiseState.speedCluster * speed_conv)
+    # a down press far over the car's speed takes the car's speed on some cars: never press under the target that way
+    self.down_wait = down_press_waits(self.CP, CS.cruiseState.speedCluster, self.v_target * ms_conv, CS.vEgo)
 
   def update_restore_timer(self) -> None:
     """raise_frames: how long a raise has been wanted since the last lowering demand or drop of the target. Caught up
@@ -220,6 +223,10 @@ class IntelligentCruiseButtonManagement:
         self.state = State.preActive
 
     send_button = (SEND_BUTTONS_COARSE if self.long_coarse else SEND_BUTTONS).get(self.state, SendButtonState.none)
+    if self.down_wait and send_button in (SendButtonState.decrease, SendButtonState.decreaseCoarse):
+      # still decreasing, nothing sent: the press goes once the car's speed has come up to where it lands at or over
+      # the target, or the target is under the car's speed (helpers.down_press_waits)
+      send_button = SendButtonState.none
 
     return send_button
 

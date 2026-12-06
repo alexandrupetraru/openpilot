@@ -179,7 +179,8 @@ class SelfdriveD:
     self.state_machine = StateMachine()
     self.rk = Ratekeeper(100, print_delay_threshold=None)
 
-    self.ignored_processes = {'mapd', *JetlinkEvents.OPTIONAL_PROCESSES}
+    # qcomgpsd: the GPS is not used to steer or by the stock ACC; manager starts it again if it dies (process_config)
+    self.ignored_processes = {'mapd', 'qcomgpsd', *JetlinkEvents.OPTIONAL_PROCESSES}
 
     # Determine startup event
     is_remote = build_metadata.openpilot.comma_remote or build_metadata.openpilot.sunnypilot_remote

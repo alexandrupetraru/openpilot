@@ -2,6 +2,7 @@ import glob
 import os
 import operator
 import platform
+import time
 
 from opendbc.car.structs import car
 from openpilot.cereal import custom
@@ -72,6 +73,29 @@ def navigation(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started
+
+
+class OffroadFor:
+  """Offroad, and for at least `seconds` since the drive (or manager's start). For the updater, whose first act offroad
+  can be rebuilding its staging overlay (deleting and recreating gigabytes): on 2026-12-06 one began 1 s into a 6 s
+  ignition-off, was killed when the car came back on, and the deletion it had started ran on into the drive's start,
+  where the panda's car safety came 16 s late ("Controls Mismatch"). A quick ignition cycle never gets that far now."""
+  def __init__(self, seconds: float, clock=time.monotonic):
+    self.seconds = seconds
+    self.clock = clock
+    self.since: float | None = None
+
+  def __call__(self, started: bool, params: Params, CP: car.CarParams) -> bool:
+    if started:
+      self.since = None
+      return False
+    now = self.clock()
+    if self.since is None:
+      self.since = now
+    return now - self.since >= self.seconds
+
+
+UPDATED_OFFROAD_S = 60.  # the updater waits a minute on its first run anyway (updated.main)
 
 def livestream(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("IsLiveStreaming")
@@ -185,7 +209,10 @@ procs = [
   PythonProcess("card", "openpilot.selfdrive.car.card", only_onroad),
   PythonProcess("deleter", "openpilot.system.loggerd.deleter", always_run),
   PythonProcess("dmonitoringd", "openpilot.selfdrive.monitoring.dmonitoringd", driverview, enabled=(WEBCAM or not PC)),
-  PythonProcess("qcomgpsd", "openpilot.system.qcomgpsd.qcomgpsd", qcomgps, enabled=COMMA_HARDWARE),
+  # started again if it dies: one that crashed on a restart right after a quick ignition cycle (its modem port not back
+  # yet) stayed down for the drive (2026-12-06). selfdrived does not refuse engaging for it: the GPS is not used to steer
+  # or by the stock ACC, and what uses it (gps_fuser, the map bends, navigation) carries on without a fix
+  RestartingPythonProcess("qcomgpsd", "openpilot.system.qcomgpsd.qcomgpsd", qcomgps, enabled=COMMA_HARDWARE),
   PythonProcess("pandad", "openpilot.selfdrive.pandad.pandad", always_run),
   PythonProcess("paramsd", "openpilot.selfdrive.locationd.paramsd", only_onroad),
   PythonProcess("lagd", "openpilot.selfdrive.locationd.lagd", only_onroad),
@@ -198,7 +225,7 @@ procs = [
   PythonProcess("radard", "openpilot.selfdrive.controls.radard", only_onroad),
   PythonProcess("hardwared", "openpilot.system.hardware.hardwared", always_run),
   PythonProcess("tombstoned", "openpilot.system.tombstoned", always_run, enabled=not PC),
-  PythonProcess("updated", "openpilot.system.updated.updated", only_offroad, enabled=not PC),
+  PythonProcess("updated", "openpilot.system.updated.updated", OffroadFor(UPDATED_OFFROAD_S), enabled=not PC),
   PythonProcess("uploader", "openpilot.system.loggerd.uploader", uploader_ready),
   PythonProcess("statsd", "openpilot.sunnypilot.system.statsd", always_run),
 

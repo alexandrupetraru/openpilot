@@ -691,3 +691,38 @@ class TestTownStops(OpenpilotTestCase):
       assert not d.c.stop_ahead
     d, chimed = self.stop(30, street_type=self.URBAN)  # a real stop from 30 still counts
     assert chimed
+
+
+class TestProjectedBehindALead(OpenpilotTestCase):
+  """Where a slowdown starts, a car close ahead holds the car's projected speed to its own; alerts never count on it."""
+  def inp(self, **kw):
+    base = {'v_ego': 45 * KPH, 'a_ego': 0.6, 'cluster': 70 * KPH, 'ceiling': 70 * KPH, 'lead': True, 'lead_d': 25.,
+            'lead_v': 45 * KPH}
+    base.update(kw)
+    return LongInputs(**base)
+
+  def test_a_close_car_ahead_caps_it_at_its_speed(self):
+    inp = self.inp()
+    assert lc.projected(inp, 400.) == pytest_approx(70 * KPH)  # as before: to the set speed
+    assert lc.projected(inp, 400., follow_lead=True) == pytest_approx(45 * KPH)
+    # a car ahead pulling away: up to its speed, not past it
+    assert lc.projected(self.inp(lead_v=55 * KPH), 400., follow_lead=True) == pytest_approx(55 * KPH)
+
+  def test_no_car_close_ahead_changes_nothing(self):
+    for kw in ({'lead': False}, {'lead_d': 200.}):
+      inp = self.inp(**kw)
+      assert lc.projected(inp, 400., follow_lead=True) == lc.projected(inp, 400.)
+
+  def test_the_alerts_and_stops_still_project_to_the_set_speed(self):
+    import inspect
+    src = inspect.getsource(lc.SmartCruiseControlLong.update)
+    alert = next(ln for ln in src.splitlines() if "curve_alert = binding(" in ln)
+    assert "follow_lead" not in alert
+    assert "projected(inp, stop_pt)" in src
+
+
+def pytest_approx(x, tol=1e-6):
+  class _A:
+    def __eq__(self, other):
+      return abs(other - x) <= tol
+  return _A()

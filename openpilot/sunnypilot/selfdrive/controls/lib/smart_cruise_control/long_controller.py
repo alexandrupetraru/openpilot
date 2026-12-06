@@ -492,13 +492,18 @@ def required_decel(v_ego: float, target: float, dist: float, lag: float) -> floa
 ACCEL_PROJECT_MAX = 1.5  # m/s^2: the most of the car's measured acceleration carried forward to a point
 
 
-def projected(inp: LongInputs, dist: float) -> float:
+def projected(inp: LongInputs, dist: float, follow_lead: bool = False) -> float:
   """The car's speed when it reaches a point dist ahead: still accelerating toward the ACC's set speed. Leaving a slow
   section with the set speed back up, the car can reach a bend faster than it is now (logged in the profile search:
   an R 183 m bend entered at 77-85 km/h from 71 and accelerating, with no slowdown, because nothing was over the
-  bend's speed yet)."""
+  bend's speed yet). follow_lead (when a slowdown starts, never for alerts): a car close ahead holds the car to its own
+  speed. Projected to the set speed behind one at 45 km/h, a turn 400 m ahead started a slowdown from 50 that had the
+  car at 29 km/h 250 m before the turn (2026-12-06, until the driver pressed the accelerator); without the car ahead the
+  projection is as before, so one that turns off is caught as soon as it is gone."""
   # toward the higher of the car's set speed and the driver's: ICBM may still be raising the one toward the other
   heading = max(inp.cluster, inp.ceiling if inp.ceiling < V_CRUISE_UNSET else 0.)
+  if follow_lead and inp.lead and inp.lead_d <= max(LEAD_TIME_GAP * inp.v_ego, LEAD_MIN_DIST):
+    heading = min(heading, max(inp.lead_v, inp.v_ego))
   # what the car is doing, not what the ACC could: counting the ACC's acceleration for any set speed over the car's
   # (reviewed 2026-12-02) capped the set speed ahead of gentle bends all the time on the owner's drives, +16 events and
   # +126 set speed changes in 1.55 h, for a pull-away alert it would have spared once in the closed loop
@@ -509,14 +514,14 @@ def projected(inp: LongInputs, dist: float) -> float:
 
 
 def binding(points, inp: LongInputs, lag: float, min_drop: float = 0., project: bool = False,
-            steer: bool = False) -> Candidate | None:
+            steer: bool = False, follow_lead: bool = False) -> Candidate | None:
   """The point that needs the hardest braking among (dist, target, near) points the car would be at least min_drop
-  over: at its speed now, or (project) at the speed it will have reached there. steer: a bend point (its curvature
-  fifth) the car would take over STEER_START_A_LAT counts whatever its drop."""
+  over: at its speed now, or (project) at the speed it will have reached there (follow_lead: see projected). steer: a
+  bend point (its curvature fifth) the car would take over STEER_START_A_LAT counts whatever its drop."""
   best = None
   for pt in points:
     dist, target, near = pt[:3]
-    v_ref = max(inp.v_ego, projected(inp, dist)) if project else inp.v_ego
+    v_ref = max(inp.v_ego, projected(inp, dist, follow_lead)) if project else inp.v_ego
     over_steer = steer and len(pt) > 5 and pt[5] <= STEER_START_T and v_ref ** 2 * pt[4] > STEER_START_A_LAT
     if v_ref - target < 1e-3 or (v_ref - target < min_drop and not over_steer):
       continue
@@ -853,7 +858,7 @@ class SmartCruiseControlLong:
       target = bend_v if sure else max(bend_v, a_t + math.sqrt(a_t ** 2 + bend_v ** 2))
       # slowing aims at the near end of where the fix puts the bend; alerts at where it most likely is
       out.append((d - margin, target, False, cam_left if sure else False, kappa, d / v))
-      if sure or target < max(inp.v_ego, projected(inp, d - margin)) - prof.min_drop_kph * KPH:
+      if sure or target < max(inp.v_ego, projected(inp, d - margin, follow_lead=True)) - prof.min_drop_kph * KPH:
         starts.append((d - margin, bend_v, False, cam_left if sure else False, kappa, d / v))
       if sure:
         confirmed.append((d, target, False, cam_left, kappa, d / v))
@@ -989,7 +994,7 @@ class SmartCruiseControlLong:
     # the profile's curve_a_start (CURVE_A_START)
     cprof = curve_profile(prof)
     start_pts = entry(curve_pts + map_starts)
-    curve_start = binding(start_pts, inp, lag, min_drop=prof.min_drop_kph * KPH, project=True, steer=True)
+    curve_start = binding(start_pts, inp, lag, min_drop=prof.min_drop_kph * KPH, project=True, steer=True, follow_lead=True)
     curve_demand, curve_cand = envelope(entry_pts, inp, lag)
     # where the bend is on the road (its approach is checked), not where its speed is aimed at
     # (a bend slowed for only for the steering, by less than the profile's smallest drop, is watched from where its speed

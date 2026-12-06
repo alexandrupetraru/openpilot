@@ -764,6 +764,61 @@ bend's speed, within 5 km/h, before it):
   - the town corner from 50 is the camera's;
   - phantoms tested out of town.
 
+## A quick ignition cycle, the ACC's answer to SET, and starts behind a car (2026-12-06)
+
+**What the owner reported** after three drives on 5d1f9162c (Relaxed): an error at the first start that needed a
+reboot, phantom slowdowns, bends with no slowdown, and the car slow to pick up speed again. Only the last drive's 21
+engaged minutes survived the deleter (route `000000cb`); the text logs cover all of them.
+
+**The error at the first start.** The car was switched off and on within 6 s.
+- qcomgpsd's stop hung past manager's 5 s wait and was killed; the start right after found the modem's diag port
+  (`/dev/ttyUSB0`) gone and crashed. Manager never starts a process that exited again, so "Process Not Running:
+  qcomgpsd" refused engaging for the whole drive.
+- In the same 6 s the updater began rebuilding its staging overlay (`sudo rm -rf /data/safe_staging`, 7 GB). Killed when
+  the car came back on, the deletion it had started ran on into the drive's start, and the panda's car safety was set
+  16 s late ("Controls Mismatch" for 12 s).
+- Without a connection the updater rebuilt that overlay at every 5 min retry while the car was parked: an unreachable
+  server failed `git ls-remote` and dropped the overlay.
+
+**The ACC's answer to a down press.** With its set speed well over the car's speed, this ACC answers SET (or the rocker
+down) with the car's speed, not a 1 km/h or 10 km/h step. Fitted on 40 such answers in the owner's logs: it lands at
+v + 0.67 + 0.035 v km/h (p90 0.5 km/h), from 4.5 km/h over the car's speed, nearly always from 7.5. ICBM assumed -1:
+- SCC-L wanting 57 at 43 km/h got 45; a bend hold wanting 43 at 30 got 32;
+- the set speed then sat 11-12 km/h under SCC-L's target, ICBM's raise kept restarting while the target moved, and the
+  car stayed at 30 behind a car pulling away at 55 until the driver pressed the accelerator.
+
+**Starts behind a car.** Following a car at 45 with the set speed at 70, both maps showed a junction turn 400 m ahead.
+Projected to the set speed (the car was speeding up), the slowdown started there, and the car was at 29 km/h 250 m
+before the turn until the driver pressed the accelerator.
+
+**What changed:**
+1. **qcomgpsd** waits up to 30 s for its diag port, stops in at most 1.5 s, and is a `RestartingPythonProcess`.
+   selfdrived does not refuse engaging for it: the GPS is not used to steer or by the stock ACC.
+2. **updated** keeps its overlay when the update server is unreachable (`UpdateServerUnreachable`), and starts only after
+   60 s offroad (`OffroadFor`), so a quick ignition cycle never starts its heavy work.
+3. **ICBM** (opendbc `down_press_may_undershoot`, Gen 2 only) sends no down press that may land under its target: it
+   waits for the car's speed to come up to where the press lands at or over it, or for the target to go under the car's
+   speed. A fast step answered with the car's speed no longer turns Fast Steps off. The closed-loop plant answers down
+   presses as this car does.
+4. **SCC-L** projects the car's speed for a slowdown's start no higher than a close car ahead's (`projected(...,
+   follow_lead=True)`). Alerts and stops still project to the set speed, so a car ahead that turns off never hides a
+   warning.
+
+**Results, closed loop:**
+
+| | Before | After |
+|---|---|---|
+| Speeding up from 37, bend 60 m ahead taken at ~50 (Relaxed) | entered at 41.8, 1.65 m/s^2 | 48.8, 1.58 m/s^2 |
+| Following a car pulling away to 45, turn 450 m ahead (Relaxed) | first lowering 430 m before, crawl 8.2 s | 170 m, 6.8 s |
+| The same, Standard | 386 m, 7.3 s | 155 m, 6.1 s |
+| Lead lost in a bend (bend hold) | 51.7 km/h at most | 51.1 km/h at most |
+
+The turn itself is entered and warned as before in every case, also when the car ahead turns off first. On the
+`000000cb` replay the 400 m start is gone; nothing else changed.
+
+**Tests:** `test_qcomgpsd_start_stop`, `test_updated_offline`, `TestIcbmSetPressSnap` (ICBM and opendbc),
+`TestSetPressSnap`, `TestFollowingIntoATurn`, `TestProjectedBehindALead`.
+
 ## The car's own Lane Assist overrides openpilot (2026-11-23)
 
 **What happened.** Night, light rain, wet road with streetlight streaks along the lane, left-hand curve at 64 km/h

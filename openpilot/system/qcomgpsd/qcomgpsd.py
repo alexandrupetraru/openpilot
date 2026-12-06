@@ -179,6 +179,42 @@ def wait_for_modem():
     time.sleep(0.5)
 
 
+# The modem's USB ports can be missing for a few seconds around a quick off-on (an ignition cycle, a cranking dip):
+# on 2026-12-06 a restart 6 s after a stop found /dev/ttyUSB0 gone, crashed, and, never started again, blocked
+# engaging for the whole drive until the device was rebooted. The diag port is waited for instead.
+DIAG_PORT_WAIT_S = 30.
+DIAG_PORT_RETRY_S = 0.5
+# A stop switches the GPS off in 0.05-0.13 s (the owner's logs). One that hung was killed by manager only after its
+# 5 s wait, which held every other process start back for as long: past this the GPS is simply left as it is (the
+# next start's setup_quectel ends a session it finds running)
+TEARDOWN_MAX_S = 1.5
+
+
+def open_diag(wait_s: float = DIAG_PORT_WAIT_S) -> ModemDiag:
+  """ModemDiag once its serial port opens, retried for wait_s; the last error is raised after that."""
+  deadline = time.monotonic() + wait_s
+  while True:
+    try:
+      return ModemDiag()
+    except OSError as e:  # SerialException is one: the port missing or not yet usable
+      if time.monotonic() >= deadline:
+        raise
+      cloudlog.warning(f"modem diag port not ready, retrying: {e}")
+      time.sleep(DIAG_PORT_RETRY_S)
+
+
+def arm_teardown_deadline(max_s: float = TEARDOWN_MAX_S) -> None:
+  """A stop's GPS switch-off gets max_s; then the process exits as it is."""
+  def give_up(sig, frame):
+    cloudlog.warning(f"quectel cleanup took over {max_s} s, exiting without it")
+    os._exit(0)
+  # a second stop signal while switching off changes nothing
+  signal.signal(signal.SIGINT, signal.SIG_IGN)
+  signal.signal(signal.SIGTERM, signal.SIG_IGN)
+  signal.signal(signal.SIGALRM, give_up)
+  signal.setitimer(signal.ITIMER_REAL, max_s)
+
+
 def main() -> NoReturn:
   unpack_gps_meas, size_gps_meas = dict_unpacker(gps_measurement_report, True)
   unpack_gps_meas_sv, size_gps_meas_sv = dict_unpacker(gps_measurement_report_sv, True)
@@ -198,6 +234,7 @@ def main() -> NoReturn:
 
   def cleanup(sig, frame):
     cloudlog.warning("caught sig disabling quectel gps")
+    arm_teardown_deadline()
 
     gpio_set(GPIO.GNSS_PWR_EN, False)
     try:
@@ -211,7 +248,7 @@ def main() -> NoReturn:
   signal.signal(signal.SIGTERM, cleanup)
 
   # connect to modem
-  diag = ModemDiag()
+  diag = open_diag()
   setup_quectel(diag)
   cloudlog.warning("quectel setup done")
   gpio_init(GPIO.GNSS_PWR_EN, True)
